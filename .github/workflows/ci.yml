@@ -27,6 +27,8 @@ jobs:
       - uses: terraform-linters/setup-tflint@v4
 
       - name: tflint
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           tflint --init
           tflint --recursive --minimum-failure-severity=warning
