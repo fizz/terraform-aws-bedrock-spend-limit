@@ -390,7 +390,10 @@ def _query(region, log_group, start, end):
 
 
 def _send_email(email, subject, body):
+    # Another account's identity, through its sending authorization policy.
+    identity = {"FromEmailAddressIdentityArn": email["identity_arn"]} if email.get("identity_arn") else {}
     boto3.client("sesv2").send_email(
+        **identity,
         FromEmailAddress=email["from"],
         Destination={"ToAddresses": email["to"], "BccAddresses": email["bcc"]},
         ReplyToAddresses=email["reply_to"],

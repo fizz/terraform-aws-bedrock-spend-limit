@@ -262,5 +262,28 @@ class Notice(unittest.TestCase):
         self.assertIsNotNone(sl.notice(notes, "", "day", {}, include=set()))
 
 
+class SendEmailTest(unittest.TestCase):
+    EMAIL = {"from": "no-reply@reports.example.com", "to": ["a@example.org"], "bcc": [], "reply_to": []}
+
+    def sent(self, email):
+        calls = []
+        client = types.SimpleNamespace(send_email=lambda **kw: calls.append(kw))
+        boto3 = sys.modules["boto3"]
+        saved = getattr(boto3, "client", None)
+        boto3.client = lambda name: client
+        try:
+            sl._send_email(email, "subject", "body")
+        finally:
+            boto3.client = saved
+        return calls[0]
+
+    def test_own_account_identity_by_default(self):
+        self.assertNotIn("FromEmailAddressIdentityArn", self.sent(self.EMAIL))
+
+    def test_identity_arn_sends_through_that_identity(self):
+        arn = "arn:aws:ses:us-east-1:444455556666:identity/reports.example.com"
+        self.assertEqual(self.sent({**self.EMAIL, "identity_arn": arn})["FromEmailAddressIdentityArn"], arn)
+
+
 if __name__ == "__main__":
     unittest.main()

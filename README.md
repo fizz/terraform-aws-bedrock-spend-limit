@@ -79,6 +79,8 @@ aws ssm put-parameter --overwrite --name /bedrock-spend-limit/overrides \
   }
 ```
 
+When the automation runs in an account with no verified identity, or one still in the SES sandbox, set `identity_arn` to a verified identity in another account in the same Region. That identity's sending authorization policy must allow the `role_arn` output to call `ses:SendEmail`.
+
 With `include`, only the listed customer users appear:
 
 ```hcl

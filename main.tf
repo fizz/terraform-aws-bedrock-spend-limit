@@ -174,12 +174,13 @@ resource "aws_iam_role_policy" "automation" {
         Resource = aws_sns_topic.alerts.arn
       },
       ], [
-      # SES checks the identity that matches the sender: the address, or its domain.
+      # SES checks the identity that matches the sender: the address, or its domain. With
+      # identity_arn, the one identity named there, in the account that owns it.
       for a in local.from_address : {
         Sid    = "Email"
         Effect = "Allow"
         Action = ["ses:SendEmail"]
-        Resource = [
+        Resource = var.email.identity_arn != null ? [var.email.identity_arn] : [
           "arn:${local.partition}:ses:${local.region}:${local.account_id}:identity/${a}",
           "arn:${local.partition}:ses:${local.region}:${local.account_id}:identity/${split("@", a)[1]}",
         ]
