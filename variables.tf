@@ -170,15 +170,19 @@ variable "email" {
     set, takes the only principal keys whose notes and spend go into these emails; a
     principal added later stays out until it is listed. exclude applies too. A notice
     with no note left is not sent. The SNS topic still gets everything. Null sends no
-    email.
+    email. identity_arn, when set, is the ARN of the SES identity to send through, in
+    another account in the same Region and partition: that identity's sending
+    authorization policy must allow this automation's role (output role_arn). Use it
+    when this account has no verified identity or is in the SES sandbox.
   EOT
   type = object({
-    from     = string
-    to       = list(string)
-    bcc      = optional(list(string), [])
-    reply_to = optional(list(string), [])
-    exclude  = optional(list(string), [])
-    include  = optional(list(string))
+    from         = string
+    to           = list(string)
+    bcc          = optional(list(string), [])
+    reply_to     = optional(list(string), [])
+    exclude      = optional(list(string), [])
+    include      = optional(list(string))
+    identity_arn = optional(string)
   })
   default = null
 
@@ -190,6 +194,11 @@ variable "email" {
   validation {
     condition     = var.email == null ? true : length(var.email.to) + length(var.email.bcc) > 0
     error_message = "email needs at least one address in to or bcc."
+  }
+
+  validation {
+    condition     = try(var.email.identity_arn, null) == null ? true : can(regex("^arn:[^:]+:ses:[^:]+:\\d{12}:identity/.+$", var.email.identity_arn))
+    error_message = "email.identity_arn must be an SES identity ARN."
   }
 }
 

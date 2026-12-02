@@ -270,8 +270,9 @@ run "email_passes_recipients_and_exclusions" {
       to       = ["a@example.org"]
       bcc      = ["b@example.com"]
       reply_to = []
-      exclude  = ["user:test"]
-      include  = null
+      exclude      = ["user:test"]
+      include      = null
+      identity_arn = null
     }
     error_message = "The script needs every email field, defaults included."
   }
@@ -288,6 +289,42 @@ run "email_passes_recipients_and_exclusions" {
     ]
     error_message = "SES checks the sender's address identity or its domain identity, in the automation's Region."
   }
+}
+
+run "email_sends_through_another_accounts_identity" {
+  command = plan
+
+  variables {
+    email = {
+      from         = "Reports <no-reply@reports.example.com>"
+      to           = ["a@example.org"]
+      identity_arn = "arn:aws:ses:us-east-1:444455556666:identity/reports.example.com"
+    }
+  }
+
+  assert {
+    condition     = one([for s in jsondecode(aws_iam_role_policy.automation.policy).Statement : s if s.Sid == "Email"]).Resource == ["arn:aws:ses:us-east-1:444455556666:identity/reports.example.com"]
+    error_message = "With identity_arn, the automation may send only through that identity."
+  }
+
+  assert {
+    condition     = jsondecode(jsondecode(aws_ssm_document.spend_limit.content).mainSteps[0].inputs.InputPayload.EmailJson).identity_arn == "arn:aws:ses:us-east-1:444455556666:identity/reports.example.com"
+    error_message = "identity_arn reaches the script."
+  }
+}
+
+run "email_identity_arn_must_be_an_ses_identity" {
+  command = plan
+
+  variables {
+    email = {
+      from         = "no-reply@reports.example.com"
+      to           = ["a@example.org"]
+      identity_arn = "arn:aws:sns:us-east-1:444455556666:topic"
+    }
+  }
+
+  expect_failures = [var.email]
 }
 
 run "email_needs_a_recipient" {
