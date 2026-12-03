@@ -153,6 +153,19 @@ run "prices_need_a_default" {
   expect_failures = [var.prices]
 }
 
+run "generated_prices_file_is_a_valid_prices_input" {
+  command = plan
+
+  variables {
+    prices = merge(jsondecode(file("prices/aws-us-gov.json")), { default = { input = 12, output = 60 } })
+  }
+
+  assert {
+    condition     = jsondecode(jsondecode(aws_ssm_document.spend_limit.content).mainSteps[0].inputs.InputPayload.PricesJson)["claude-opus-5-5"].input == 4.8
+    error_message = "The generated file passes through to the script."
+  }
+}
+
 run "period_is_checked" {
   command = plan
 
@@ -266,10 +279,10 @@ run "email_passes_recipients_and_exclusions" {
 
   assert {
     condition = jsondecode(jsondecode(aws_ssm_document.spend_limit.content).mainSteps[0].inputs.InputPayload.EmailJson) == {
-      from     = "Reports <no-reply@reports.example.com>"
-      to       = ["a@example.org"]
-      bcc      = ["b@example.com"]
-      reply_to = []
+      from         = "Reports <no-reply@reports.example.com>"
+      to           = ["a@example.org"]
+      bcc          = ["b@example.com"]
+      reply_to     = []
       exclude      = ["user:test"]
       include      = null
       identity_arn = null

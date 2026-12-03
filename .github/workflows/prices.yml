@@ -1,0 +1,76 @@
+name: prices
+
+# Regenerates prices/aws-us-gov.json from the AWS Price List and opens a pull request
+# when a price changes. The Price List API is in the commercial partition and answers
+# for GovCloud Regions too, so the role is a commercial-account role that needs only
+# pricing:GetProducts. Set its ARN in the repository variable PRICING_ROLE_ARN.
+
+on:
+  schedule:
+    - cron: "17 6 * * 1" # Mondays 06:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: prices
+  cancel-in-progress: false
+
+# An explicit bash runs with pipefail, so a failed script fails the step despite tee.
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+      id-token: write
+    steps:
+      - name: role is configured
+        env:
+          PRICING_ROLE_ARN: ${{ vars.PRICING_ROLE_ARN }}
+        run: |
+          if [ -z "$PRICING_ROLE_ARN" ]; then
+            echo "::error::Set the repository variable PRICING_ROLE_ARN to a role this repository's OIDC token may assume, with pricing:GetProducts."
+            exit 1
+          fi
+
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.PRICING_ROLE_ARN }}
+          aws-region: us-east-1
+
+      - name: price list
+        run: |
+          python -m pip install --quiet boto3
+          python -I scripts/prices.py prices/aws-us-gov.json us-gov-east-1 us-gov-west-1 2>&1 | tee prices-run.log
+
+      - name: pull request body
+        run: |
+          {
+            echo "Weekly run of \`scripts/prices.py\` against the AWS Price List for us-gov-east-1 and us-gov-west-1."
+            echo
+            echo '```'
+            cat prices-run.log
+            echo '```'
+          } > "$RUNNER_TEMP/body.md"
+          rm prices-run.log
+
+      - uses: peter-evans/create-pull-request@v7
+        with:
+          branch: prices/aws-us-gov
+          delete-branch: true
+          add-paths: prices/aws-us-gov.json
+          commit-message: Update GovCloud Bedrock prices from the AWS Price List
+          title: Update GovCloud Bedrock prices
+          body-path: ${{ runner.temp }}/body.md

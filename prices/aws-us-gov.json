@@ -1,0 +1,181 @@
+{
+  "claude-3-5-sonnet": {
+    "input": 3.6,
+    "output": 18.0
+  },
+  "claude-3-7-sonnet": {
+    "cache_read": 0.36,
+    "cache_write": 4.5,
+    "input": 3.6,
+    "output": 18.0
+  },
+  "claude-3-haiku": {
+    "input": 0.3,
+    "output": 1.5
+  },
+  "claude-fable-5-1": {
+    "cache_read": 0.3,
+    "cache_write": 15.0,
+    "input": 12.0,
+    "output": 60.0
+  },
+  "claude-fable-5-2": {
+    "cache_read": 0.24,
+    "cache_write": 12.0,
+    "input": 9.6,
+    "output": 48.0
+  },
+  "claude-haiku-5-5": {
+    "cache_read": 0.012,
+    "cache_write": 0.15,
+    "input": 0.12,
+    "output": 0.6
+  },
+  "claude-mythos-5-2": {
+    "cache_read": 0.24,
+    "cache_write": 12.0,
+    "input": 9.6,
+    "output": 48.0
+  },
+  "claude-opus-4-8": {
+    "cache_read": 0.6,
+    "cache_write": 7.5,
+    "input": 6.0,
+    "output": 30.0
+  },
+  "claude-opus-5": {
+    "cache_read": 0.6,
+    "cache_write": 7.5,
+    "input": 6.0,
+    "output": 30.0
+  },
+  "claude-opus-5-5": {
+    "cache_read": 0.24,
+    "cache_write": 6.0,
+    "input": 4.8,
+    "output": 24.0
+  },
+  "claude-sonnet-4-5": {
+    "cache_read": 0.36,
+    "cache_write": 4.5,
+    "input": 3.6,
+    "output": 18.0
+  },
+  "claude-sonnet-5": {
+    "cache_read": 0.24,
+    "cache_write": 3.0,
+    "input": 2.4,
+    "output": 12.0
+  },
+  "claude-sonnet-5-5": {
+    "cache_read": 0.12,
+    "cache_write": 3.0,
+    "input": 2.4,
+    "output": 12.0
+  },
+  "gemma-4-26b-a4b": {
+    "input": 0.156,
+    "output": 0.48
+  },
+  "gemma-4-31b": {
+    "input": 0.168,
+    "output": 0.48
+  },
+  "gemma-4-e2b": {
+    "input": 0.048,
+    "output": 0.096
+  },
+  "gpt-5.4": {
+    "cache_read": 0.33,
+    "input": 3.3,
+    "output": 19.8
+  },
+  "gpt-5.6-luna": {
+    "cache_read": 0.0264,
+    "cache_write": 0.33,
+    "input": 0.264,
+    "output": 1.584
+  },
+  "gpt-5.6-terra": {
+    "cache_read": 0.264,
+    "cache_write": 3.3,
+    "input": 2.64,
+    "output": 15.84
+  },
+  "gpt-oss-120b": {
+    "input": 0.18,
+    "output": 0.72
+  },
+  "gpt-oss-20b": {
+    "input": 0.084,
+    "output": 0.36
+  },
+  "grok-4.3": {
+    "cache_read": 0.24,
+    "input": 1.5,
+    "output": 3.0
+  },
+  "grok-4.6": {
+    "cache_read": 0.66,
+    "input": 2.64,
+    "output": 7.92
+  },
+  "grok-4.7": {
+    "cache_read": 0.66,
+    "input": 2.64,
+    "output": 7.92
+  },
+  "kimi-k3": {
+    "cache_read": 0.396,
+    "cache_write": 4.95,
+    "input": 3.96,
+    "output": 19.8
+  },
+  "llama3-70b": {
+    "input": 2.65,
+    "output": 3.5
+  },
+  "llama3-8b": {
+    "input": 0.3,
+    "output": 0.6
+  },
+  "nemotron-nano-12b-v2": {
+    "input": 0.24,
+    "output": 0.72
+  },
+  "nemotron-nano-12b-v2-vl-bf16": {
+    "input": 0.24,
+    "output": 0.72
+  },
+  "nemotron-nano-3-30b": {
+    "input": 0.072,
+    "output": 0.288
+  },
+  "nemotron-nano-9b-v2": {
+    "input": 0.072,
+    "output": 0.276
+  },
+  "nemotron-super-3-120b": {
+    "input": 0.18,
+    "output": 0.78
+  },
+  "nova-lite": {
+    "cache_read": 0.018,
+    "input": 0.072,
+    "output": 0.288
+  },
+  "nova-micro": {
+    "cache_read": 0.0105,
+    "input": 0.042,
+    "output": 0.168
+  },
+  "nova-pro": {
+    "cache_read": 0.24,
+    "input": 0.96,
+    "output": 3.84
+  },
+  "titan-text-g1-express": {
+    "input": 0.8,
+    "output": 1.6
+  }
+}

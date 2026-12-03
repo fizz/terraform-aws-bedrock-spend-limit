@@ -38,6 +38,33 @@ module "bedrock_logging_east" {
 }
 ```
 
+## Prices from the AWS Price List
+
+`scripts/prices.py` writes the `prices` map from the AWS Price List, so the table does not have to be typed by hand:
+
+```sh
+uv run scripts/prices.py prices.json us-gov-east-1 us-gov-west-1
+```
+
+It reads the standard on-demand rates of every Bedrock model in the Regions given, and leaves out batch, flex, priority, global, long-context and one-hour cache-write rates, as the module counts standard rates. A model listed in only one Region applies to all of them. Where Regions disagree the higher price wins, so the limit does not under-count, and the script prints each disagreement. The keys come from the Price List: a key that is in no model ID you call does nothing.
+
+The file has no `default` entry. Add it in your configuration, set to the most expensive model you allow:
+
+```hcl
+  prices = merge(jsondecode(file("${path.module}/prices.json")), {
+    default = { input = 12.00, output = 60.00 }
+  })
+```
+
+The Price List API answers only in us-east-1 and only to commercial credentials, GovCloud Regions included. The caller needs `pricing:GetProducts`. The file holds only numbers, because `prices` is `map(map(number))`; the script prints where they came from and when the Price List published them.
+
+`prices/aws-us-gov.json` in this repository is the file for us-gov-east-1 and us-gov-west-1. The `prices` workflow regenerates it every Monday and opens a pull request when a price changes. To run it in a fork:
+
+- set the repository variable `PRICING_ROLE_ARN` to a role in a commercial account that trusts `token.actions.githubusercontent.com` for this repository and allows `pricing:GetProducts`
+- allow GitHub Actions to create pull requests, in Settings > Actions > General
+
+A pull request opened by the workflow's token does not start `ci`. Close and reopen it to run the checks.
+
 ## Who is limited, and how
 
 | Caller | Counted as | Limited by | Blocked with |
@@ -122,4 +149,5 @@ With `include`, only the listed customer users appear:
 ```sh
 terraform test                                    # plan-level checks, mocked provider
 python3 -I tests/test_spend_limit.py              # the script's pure functions
+python3 -I tests/test_prices.py                   # the price list parser, on saved Price List products
 ```
