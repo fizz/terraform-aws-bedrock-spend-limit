@@ -47,6 +47,9 @@ jobs:
       - name: unit tests
         run: python3 -I tests/test_spend_limit.py -v
 
+      - name: price list tests
+        run: python -I tests/test_prices.py -v
+
   test:
     runs-on: ubuntu-latest
     strategy:
