@@ -266,10 +266,10 @@ run "email_passes_recipients_and_exclusions" {
 
   assert {
     condition = jsondecode(jsondecode(aws_ssm_document.spend_limit.content).mainSteps[0].inputs.InputPayload.EmailJson) == {
-      from     = "Reports <no-reply@reports.example.com>"
-      to       = ["a@example.org"]
-      bcc      = ["b@example.com"]
-      reply_to = []
+      from         = "Reports <no-reply@reports.example.com>"
+      to           = ["a@example.org"]
+      bcc          = ["b@example.com"]
+      reply_to     = []
       exclude      = ["user:test"]
       include      = null
       identity_arn = null
