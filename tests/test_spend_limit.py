@@ -262,6 +262,75 @@ class Notice(unittest.TestCase):
         self.assertIsNotNone(sl.notice(notes, "", "day", {}, include=set()))
 
 
+class MantleUnattributed(unittest.TestCase):
+    notes = [("user:jane", "warning: user:jane spent $40.00, 80% of their $50.00 limit")]
+
+    def test_unowned_project_spend_follows_principal_spend(self):
+        text = sl.notice(self.notes, "", "day", {"user:jane": 40.0}, unattributed={"default": 12.5, "proj_b": 0.25})
+        self.assertEqual(
+            text.split("\n")[-4:],
+            ["", "Mantle spend in projects with no owner (USD):", "  default: $12.50", "  proj_b: $0.2500"],
+        )
+
+    def test_unowned_spend_alone_sends_nothing(self):
+        self.assertIsNone(sl.notice([], "", "day", {}, unattributed={"default": 12.5}))
+
+    def test_unowned_spend_is_shown_inside_an_include_filter(self):
+        text = sl.notice(self.notes, "", "day", {}, include={"user:jane"}, unattributed={"default": 1.0})
+        self.assertIn("  default: $1.00", text)
+
+
+class PrincipalFromKey(unittest.TestCase):
+    def test_user_is_human_by_session(self):
+        self.assertEqual(
+            sl.principal_from_key("user:jane", "aws", "111122223333"),
+            {"key": "user:jane", "kind": "human", "name": "jane"},
+        )
+
+    def test_role_is_a_workload_with_the_same_arns_as_from_a_log(self):
+        from_log = sl.principal_of("arn:aws-us-gov:sts::111122223333:assumed-role/batch-api/pod-1", HUMAN, [])
+        self.assertEqual(sl.principal_from_key("role:batch-api", "aws-us-gov", "111122223333"), from_log)
+
+    def test_iam_user_with_or_without_a_path(self):
+        self.assertEqual(
+            sl.principal_from_key("iam-user:ci", "aws", "111122223333")["arns"],
+            ["arn:aws:iam::111122223333:user/ci", "arn:aws:iam::111122223333:user/*/ci"],
+        )
+
+    def test_unknown_kind_is_an_error(self):
+        with self.assertRaises(ValueError):
+            sl.principal_from_key("group:admins", "aws", "111122223333")
+
+
+class MantleRows(unittest.TestCase):
+    totals = {
+        ("proj_a", "openai.gpt-5.6-luna"): {"InputTokens": 1_000_000, "OutputTokens": 100_000},
+        ("default", "xai.grok-4.6"): {"InputTokens": 500},
+    }
+
+    def test_owned_and_unowned_rows(self):
+        rows = sl.mantle_rows(self.totals, {"proj_a": "role:batch-api"})
+        self.assertEqual(
+            sorted(rows, key=lambda r: r[1]),
+            [
+                (None, "default", {"modelId": "xai.grok-4.6", "in_tokens": 500, "out_tokens": 0}),
+                ("role:batch-api", "proj_a", {"modelId": "openai.gpt-5.6-luna", "in_tokens": 1_000_000, "out_tokens": 100_000}),
+            ],
+        )
+
+    def test_rows_price_like_log_rows(self):
+        owner, _, row = sl.mantle_rows(self.totals, {"proj_a": "role:batch-api"})[0]
+        prices = {"gpt-5.6-luna": {"input": 0.264, "output": 1.584}, "default": {"input": 12, "output": 60}}
+        self.assertAlmostEqual(sl.price(row, prices), 0.264 + 0.1584)
+
+    def test_merge_sums_the_same_series_across_regions(self):
+        merged = sl.merge_totals([
+            {("p", "m"): {"InputTokens": 1.0}},
+            {("p", "m"): {"InputTokens": 2.0, "OutputTokens": 3.0}, ("q", "m"): {"OutputTokens": 1.0}},
+        ])
+        self.assertEqual(merged, {("p", "m"): {"InputTokens": 3.0, "OutputTokens": 3.0}, ("q", "m"): {"OutputTokens": 1.0}})
+
+
 class SendEmailTest(unittest.TestCase):
     EMAIL = {"from": "no-reply@reports.example.com", "to": ["a@example.org"], "bcc": [], "reply_to": []}
 

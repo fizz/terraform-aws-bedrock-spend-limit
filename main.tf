@@ -150,6 +150,13 @@ resource "aws_iam_role_policy" "automation" {
         Resource = "*"
       },
       {
+        # Mantle token metrics. Neither action supports resource-level permissions.
+        Sid      = "ReadMantleMetrics"
+        Effect   = "Allow"
+        Action   = ["cloudwatch:ListMetrics", "cloudwatch:GetMetricData"]
+        Resource = "*"
+      },
+      {
         Sid    = "WriteBlocks"
         Effect = "Allow"
         Action = [
@@ -233,6 +240,9 @@ resource "aws_ssm_document" "spend_limit" {
           PricesJson         = jsonencode(var.prices)
           HumanPatternsJson  = jsonencode(var.human_role_patterns)
           ExemptPatternsJson = jsonencode(var.exempt_patterns)
+          MantleProjectsJson = jsonencode(var.mantle_projects)
+          Partition          = local.partition
+          AccountId          = local.account_id
           Regions            = join(",", var.regions)
           LogGroup           = var.log_group_name
           PolicyArn          = aws_iam_policy.blocks.arn

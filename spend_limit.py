@@ -86,12 +86,14 @@ def usd(x):
     return f"${x:,.2f}" if abs(x) >= 1 else f"${x:.4f}"
 
 
-def notice(notes, pacing, period, spend, exclude=(), include=None):
+def notice(notes, pacing, period, spend, exclude=(), include=None, unattributed=None):
     """The text of a notice: the notes, the pacing, and each principal's spend.
 
     notes are (principal key, text) pairs. Notes and spend of the principals in exclude
     are left out. When include is not None, only the principals in it stay in; a note
     with no principal key stays in either way. Returns None when no note is left.
+    unattributed is Mantle spend per project that has no owner. It is not a principal,
+    so no filter removes it, and it never makes a notice by itself.
     """
     def shown(key):
         return key not in exclude and (include is None or key in include)
@@ -100,11 +102,14 @@ def notice(notes, pacing, period, spend, exclude=(), include=None):
     if not texts:
         return None
     ranked = sorted(spend.items(), key=lambda kv: -kv[1])
+    orphans = sorted((unattributed or {}).items(), key=lambda kv: -kv[1])
     return "\n".join(
         texts
         + ([pacing] if pacing else [])
         + ["", f"Spend this {period} (USD):"]
         + [f"  {k}: {usd(v)}" for k, v in ranked if shown(k)]
+        + (["", "Mantle spend in projects with no owner (USD):"] if orphans else [])
+        + [f"  {k}: {usd(v)}" for k, v in orphans]
     )
 
 
@@ -167,6 +172,56 @@ def principal_of(arn, human_patterns, exempt_patterns):
     if m:
         return {"key": f"iam-user:{m.group(1)}", "kind": "workload", "name": m.group(1), "arns": [arn]}
     return None
+
+
+def principal_from_key(key, partition, account):
+    """The principal a key names, as principal_of would return it from a log record.
+
+    Mantle usage has no caller, only a project. mantle_projects names each project's
+    owner by key, and the block for that key is the same one a logged call would get.
+    """
+    kind, _, name = key.partition(":")
+    if kind == "user" and name:
+        return {"key": key, "kind": "human", "name": name}
+    if kind in ("role", "iam-user") and name:
+        resource = "role" if kind == "role" else "user"
+        return {
+            "key": key,
+            "kind": "workload",
+            "name": name,
+            "arns": [
+                f"arn:{partition}:iam::{account}:{resource}/{name}",
+                f"arn:{partition}:iam::{account}:{resource}/*/{name}",
+            ],
+        }
+    raise ValueError(f"principal key {key!r} is not role:<name>, user:<session> or iam-user:<name>")
+
+
+def merge_totals(per_region):
+    """Mantle token sums from several Regions, added up per (project, model)."""
+    merged = {}
+    for totals in per_region:
+        for series, counts in totals.items():
+            entry = merged.setdefault(series, {})
+            for metric, value in counts.items():
+                entry[metric] = entry.get(metric, 0) + value
+    return merged
+
+
+def mantle_rows(totals, projects):
+    """(owner key or None, project, row) for each Mantle (project, model), in query-row shape.
+
+    CloudWatch counts Mantle tokens as InputTokens and OutputTokens only, so cached input
+    is priced at the input rate.
+    """
+    return [
+        (
+            projects.get(project),
+            project,
+            {"modelId": model, "in_tokens": counts.get("InputTokens", 0), "out_tokens": counts.get("OutputTokens", 0)},
+        )
+        for (project, model), counts in totals.items()
+    ]
 
 
 def price(row, prices):
@@ -313,6 +368,30 @@ def handler(events, context):
                     who[key] = p
                     spend[key] = spend.get(key, 0.0) + price(row, prices)
 
+    # Mantle spend, from the AWS/BedrockMantle token metrics per project and model. An
+    # owned project counts for its owner. A project with no owner (default included) is
+    # reported and never blocked: no one principal is known to have spent it.
+    mantle_projects = json.loads(cfg.get("MantleProjectsJson") or "{}")
+    mantle_since = {}
+
+    def mantle(start):
+        if start not in mantle_since:
+            mantle_since[start] = mantle_rows(merge_totals(_mantle_totals(r, start, now) for r in regions), mantle_projects)
+        return mantle_since[start]
+
+    unattributed = {}
+    for owner, project, row in mantle(period_start):
+        if owner is None:
+            unattributed[project] = unattributed.get(project, 0.0) + price(row, prices)
+        elif owner not in late:
+            who[owner] = principal_from_key(owner, cfg["Partition"], cfg["AccountId"])
+            spend[owner] = spend.get(owner, 0.0) + price(row, prices)
+    for key, start in late.items():
+        for owner, _, row in mantle(start):
+            if owner == key:
+                who[key] = principal_from_key(key, cfg["Partition"], cfg["AccountId"])
+                spend[key] = spend.get(key, 0.0) + price(row, prices)
+
     # Warnings and, in block mode, new blocks. In warn mode a principal at its limit
     # gets one notice per period and nothing else.
     for key, spent in sorted(spend.items()):
@@ -354,10 +433,10 @@ def handler(events, context):
             set(email.get("exclude") or []) if email else set(),
             None if not (email and email.get("include")) else set(email["include"]),
         )
-        message = notice(out_notes, pacing, cfg["Period"], spend, *shown)
+        message = notice(out_notes, pacing, cfg["Period"], spend, *shown, unattributed)
         if message and cfg.get("TopicArn"):
             boto3.client("sns").publish(TopicArn=cfg["TopicArn"], Subject=subject, Message=message)
-        body = email and notice(out_notes, pacing, cfg["Period"], spend, *shown)
+        body = email and notice(out_notes, pacing, cfg["Period"], spend, *shown, unattributed)
         if body:
             _send_email(email, subject, body)
 
@@ -367,7 +446,43 @@ def handler(events, context):
         "humanLimitUsd": round(human, 4),
         "notes": [text for _, text in notes],
         "spend": {k: round(v, 4) for k, v in spend.items()},
+        "mantleUnattributed": {k: round(v, 4) for k, v in unattributed.items()},
     }
+
+
+def _mantle_totals(region, start, end):
+    """{(project, model): {"InputTokens": n, "OutputTokens": n}} summed from start to end.
+
+    ListMetrics returns a series only if it had data in the last two weeks, so in a
+    monthly period, tokens of a project and model that went quiet more than two weeks
+    ago are not counted.
+    """
+    cloudwatch = boto3.client("cloudwatch", region_name=region)
+    series = []
+    for page in cloudwatch.get_paginator("list_metrics").paginate(Namespace="AWS/BedrockMantle"):
+        for metric in page["Metrics"]:
+            dims = {d["Name"]: d["Value"] for d in metric["Dimensions"]}
+            if metric["MetricName"] in ("InputTokens", "OutputTokens") and set(dims) == {"Project", "Model"}:
+                series.append((metric, dims))
+    # One period over the whole window, a multiple of an hour so that data of any age
+    # within the 63-day hourly retention is accepted.
+    span = max(60, int((end - start).total_seconds()))
+    period = -(-span // 3600) * 3600
+    totals = {}
+    for first in range(0, len(series), 500):
+        batch = series[first:first + 500]
+        queries = [
+            {"Id": f"m{n}", "MetricStat": {"Metric": metric, "Period": period, "Stat": "Sum"}}
+            for n, (metric, _) in enumerate(batch)
+        ]
+        for page in cloudwatch.get_paginator("get_metric_data").paginate(
+            MetricDataQueries=queries, StartTime=start, EndTime=end
+        ):
+            for result in page["MetricDataResults"]:
+                metric, dims = batch[int(result["Id"][1:])]
+                entry = totals.setdefault((dims["Project"], dims["Model"]), {})
+                entry[metric["MetricName"]] = entry.get(metric["MetricName"], 0) + sum(result["Values"])
+    return totals
 
 
 def _query(region, log_group, start, end):
