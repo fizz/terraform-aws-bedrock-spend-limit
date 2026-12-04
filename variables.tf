@@ -115,6 +115,22 @@ variable "exempt_patterns" {
   default     = []
 }
 
+variable "mantle_projects" {
+  description = "Owner of each Bedrock Mantle project, by project ID: \"role:<name>\", \"user:<session>\" or \"iam-user:<name>\". Mantle tokens in an owned project count for the owner, and its block denies Mantle too. Tokens in any other project, default included, are reported in each notice and never blocked."
+  type        = map(string)
+  default     = {}
+
+  validation {
+    condition     = alltrue([for v in values(var.mantle_projects) : can(regex("^(role|user|iam-user):[^:]+$", v))])
+    error_message = "Each mantle_projects value is \"role:<name>\", \"user:<session>\" or \"iam-user:<name>\"."
+  }
+
+  validation {
+    condition     = !contains(keys(var.mantle_projects), "default")
+    error_message = "The default project has no single owner. Give each caller its own project instead."
+  }
+}
+
 variable "prices" {
   description = "USD per 1M tokens, keyed by text in the model ID: input, output, and optionally cache_read and cache_write. The longest matching key wins. The \"default\" entry prices every other model."
   type        = map(map(number))

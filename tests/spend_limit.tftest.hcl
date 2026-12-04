@@ -365,3 +365,46 @@ run "email_from_is_an_address" {
 
   expect_failures = [var.email]
 }
+
+run "mantle_projects_pass_owners_and_the_account" {
+  command = plan
+
+  variables {
+    mantle_projects = { "proj_abc" = "user:jane", "proj_def" = "role:batch-api" }
+  }
+
+  assert {
+    condition     = jsondecode(aws_ssm_document.spend_limit.content).mainSteps[0].inputs.InputPayload.MantleProjectsJson == jsonencode({ "proj_abc" = "user:jane", "proj_def" = "role:batch-api" })
+    error_message = "The automation must get the project owners."
+  }
+
+  assert {
+    condition     = jsondecode(aws_ssm_document.spend_limit.content).mainSteps[0].inputs.InputPayload.AccountId == "111122223333"
+    error_message = "The automation must get the account, to build role ARNs for Mantle owners."
+  }
+
+  assert {
+    condition     = contains(flatten([for s in jsondecode(aws_iam_role_policy.automation.policy).Statement : s.Action]), "cloudwatch:GetMetricData")
+    error_message = "The automation must read the Mantle token metrics."
+  }
+}
+
+run "mantle_project_owner_is_a_principal_key" {
+  command = plan
+
+  variables {
+    mantle_projects = { "proj_abc" = "arn:aws:iam::111122223333:role/x" }
+  }
+
+  expect_failures = [var.mantle_projects]
+}
+
+run "mantle_default_project_has_no_owner" {
+  command = plan
+
+  variables {
+    mantle_projects = { "default" = "user:jane" }
+  }
+
+  expect_failures = [var.mantle_projects]
+}

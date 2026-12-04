@@ -77,6 +77,15 @@ Workloads are keyed by role because their session names change with every pod an
 
 `limits` sets a limit for a named principal, and `exempt_patterns` leaves callers out entirely.
 
+Mantle calls carry no caller in their metrics, only a project. `mantle_projects` maps each project ID to one of the keys above, and that principal's Mantle tokens count toward its limit:
+
+```hcl
+mantle_projects = {
+  "proj_abc123" = "user:jane"
+  "proj_def456" = "role:batch-api"
+}
+```
+
 **A monthly budget, paced by the day.** With `period = "day"`, `monthly_budget_usd` replaces `human_limit_usd` with the budget divided by the business days in the current month, recomputed each run. Nobody can spend the month in a week, and a month of working days spends the budget. Weekends and holidays get the same daily limit; they are only left out of the count. With `period = "week"`, the limit is that same daily rate times the business days in the current week, so a week with a holiday warns lower and the weeks together spend the budget. `holidays` takes the dates that are not business days, and `scripts/holidays.py` writes a country's public holidays as JSON:
 
 ```hcl
@@ -142,7 +151,11 @@ With `include`, only the listed customer users appear:
 
 **Invocation logging is account-wide, per Region.** One setting covers every caller in the Region. Exactly one stack must own it: if another one already sets it, point this module at that log group and do not use the submodule.
 
-**The Mantle endpoint is not counted yet.** Calls to `bedrock-mantle` (the OpenAI- and Anthropic-compatible endpoint) do not reach the invocation logs, so this version cannot price them. Its usage is in CloudWatch under `AWS/BedrockMantle`, per project and model, not per caller. Until per-principal projects are supported, do not grant `bedrock-mantle:CreateInference` to a principal this module limits. A block still denies Mantle inference along with `bedrock`.
+**Mantle is counted per project, not per caller.** Calls to `bedrock-mantle` (the OpenAI-compatible endpoint) do not reach the invocation logs. Their tokens are in CloudWatch under `AWS/BedrockMantle`, per project and model. `mantle_projects` names the owner of each project, and the owner's Mantle tokens count toward its limit. A block denies Mantle inference along with `bedrock`. Tokens in a project with no owner, `default` included, are listed in every notice and never blocked, because no one principal is known to have spent them. To make the owner the only caller, give each caller its own project and deny it every other project (the `mantle-attribution` submodule of terraform-aws-bedrock-observability outputs that policy).
+
+**Mantle cache tokens are priced as input.** The Mantle metrics count input and output only.
+
+**A Mantle series quiet for two weeks drops out.** CloudWatch lists a metric only if it had data in the last two weeks, so with `period = "month"`, tokens of a project and model unused for more than two weeks are not counted.
 
 ## Testing
 
