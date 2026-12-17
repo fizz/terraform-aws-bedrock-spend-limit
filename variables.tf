@@ -86,6 +86,12 @@ variable "warn_at" {
   }
 }
 
+variable "warn_on_pace" {
+  description = "Send a warn_at warning only when the spend so far, at its rate so far, ends the period over the limit. Half the limit spent with three quarters of the week gone is on track and sends nothing. Reaching the limit always notifies."
+  type        = bool
+  default     = false
+}
+
 variable "block_minutes" {
   description = "How long a block lasts. 0 blocks until the period ends. Has no effect when enforcement = warn."
   type        = number
@@ -215,6 +221,42 @@ variable "email" {
   validation {
     condition     = try(var.email.identity_arn, null) == null ? true : can(regex("^arn:[^:]+:ses:[^:]+:\\d{12}:identity/.+$", var.email.identity_arn))
     error_message = "email.identity_arn must be an SES identity ARN."
+  }
+}
+
+variable "shared_total" {
+  description = <<-EOT
+    One spend total across several accounts, through a DynamoDB table they share. Each
+    run writes this account's spend per principal, and a heartbeat row, to table_arn.
+    writer_name names this account in the table (its sort keys end in #writer_name);
+    give each instance its own. secret_arn, in this account, holds an access key for
+    the table's account as JSON {"access_key_id", "secret_access_key"}: set it when the
+    table is in another partition, where no role can be assumed. Null uses this
+    account's automation role. notify = false writes and sends nothing. notify = true,
+    on one instance only, also reads the table and warns on each principal's spend
+    summed across the accounts. Null turns the shared total off.
+  EOT
+  type = object({
+    table_arn   = string
+    writer_name = string
+    secret_arn  = optional(string)
+    notify      = optional(bool, false)
+  })
+  default = null
+
+  validation {
+    condition     = var.shared_total == null ? true : can(regex("^arn:[^:]+:dynamodb:[^:]+:\\d{12}:table/[A-Za-z0-9_.-]{3,255}$", var.shared_total.table_arn))
+    error_message = "shared_total.table_arn must be a DynamoDB table ARN."
+  }
+
+  validation {
+    condition     = var.shared_total == null ? true : can(regex("^[A-Za-z0-9_.-]{1,64}$", var.shared_total.writer_name))
+    error_message = "shared_total.writer_name must be 1 to 64 letters, digits, '_', '.' or '-'."
+  }
+
+  validation {
+    condition     = try(var.shared_total.secret_arn, null) == null ? true : can(regex("^arn:[^:]+:secretsmanager:[^:]+:\\d{12}:secret:.+$", var.shared_total.secret_arn))
+    error_message = "shared_total.secret_arn must be a Secrets Manager secret ARN."
   }
 }
 

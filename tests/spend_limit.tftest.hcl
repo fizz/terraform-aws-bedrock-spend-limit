@@ -408,3 +408,166 @@ run "mantle_default_project_has_no_owner" {
 
   expect_failures = [var.mantle_projects]
 }
+
+run "shared_total_is_off_by_default" {
+  command = plan
+
+  assert {
+    condition     = jsondecode(aws_ssm_document.spend_limit.content).mainSteps[0].inputs.InputPayload.SharedTotalJson == ""
+    error_message = "Without shared_total, the script writes to no table."
+  }
+
+  assert {
+    condition = length([
+      for s in jsondecode(aws_iam_role_policy.automation.policy).Statement : s
+      if contains(["SharedTotalTable", "SharedTotalKey"], s.Sid)
+    ]) == 0
+    error_message = "Without shared_total, the automation gets no table or secret permission."
+  }
+}
+
+run "shared_total_notifier_in_this_partition" {
+  command = plan
+
+  variables {
+    shared_total = {
+      table_arn   = "arn:aws:dynamodb:us-east-1:444455556666:table/bedrock-spend-shared"
+      writer_name = "111122223333"
+      notify      = true
+    }
+  }
+
+  assert {
+    condition = jsondecode(jsondecode(aws_ssm_document.spend_limit.content).mainSteps[0].inputs.InputPayload.SharedTotalJson) == {
+      table_arn   = "arn:aws:dynamodb:us-east-1:444455556666:table/bedrock-spend-shared"
+      writer_name = "111122223333"
+      secret_arn  = null
+      notify      = true
+    }
+    error_message = "The script needs every shared_total field, defaults included."
+  }
+
+  assert {
+    condition = one([for s in jsondecode(aws_iam_role_policy.automation.policy).Statement : s if s.Sid == "SharedTotalTable"]) == {
+      Sid      = "SharedTotalTable"
+      Effect   = "Allow"
+      Action   = ["dynamodb:PutItem", "dynamodb:Query"]
+      Resource = "arn:aws:dynamodb:us-east-1:444455556666:table/bedrock-spend-shared"
+    }
+    error_message = "The notifier writes its rows and reads the period's, on the table only."
+  }
+
+  assert {
+    condition     = !contains([for s in jsondecode(aws_iam_role_policy.automation.policy).Statement : s.Sid], "SharedTotalKey")
+    error_message = "In the table's partition, the role reaches the table and needs no key."
+  }
+}
+
+run "shared_total_writer_only_writes" {
+  command = plan
+
+  variables {
+    shared_total = {
+      table_arn   = "arn:aws:dynamodb:us-east-1:444455556666:table/bedrock-spend-shared"
+      writer_name = "111122223333"
+    }
+  }
+
+  assert {
+    condition     = one([for s in jsondecode(aws_iam_role_policy.automation.policy).Statement : s if s.Sid == "SharedTotalTable"]).Action == ["dynamodb:PutItem"]
+    error_message = "A writer may only put its own rows."
+  }
+
+  assert {
+    condition     = jsondecode(jsondecode(aws_ssm_document.spend_limit.content).mainSteps[0].inputs.InputPayload.SharedTotalJson).notify == false
+    error_message = "notify defaults to false, so a writer sends nothing."
+  }
+}
+
+run "shared_total_across_partitions_uses_the_key" {
+  command = plan
+
+  override_data {
+    target = data.aws_partition.current
+    values = { partition = "aws-us-gov" }
+  }
+
+  override_data {
+    target = data.aws_region.current
+    values = { region = "us-gov-east-1" }
+  }
+
+  variables {
+    regions = ["us-gov-east-1"]
+    shared_total = {
+      table_arn   = "arn:aws:dynamodb:us-east-1:444455556666:table/bedrock-spend-shared"
+      writer_name = "111122223333"
+      secret_arn  = "arn:aws-us-gov:secretsmanager:us-gov-east-1:111122223333:secret:bedrock-spend-writer-AbCdEf"
+      notify      = true
+    }
+  }
+
+  assert {
+    condition = one([for s in jsondecode(aws_iam_role_policy.automation.policy).Statement : s if s.Sid == "SharedTotalKey"]) == {
+      Sid      = "SharedTotalKey"
+      Effect   = "Allow"
+      Action   = ["secretsmanager:GetSecretValue"]
+      Resource = "arn:aws-us-gov:secretsmanager:us-gov-east-1:111122223333:secret:bedrock-spend-writer-AbCdEf"
+    }
+    error_message = "Across partitions, the automation reads the one secret that holds the key."
+  }
+
+  assert {
+    condition     = !contains([for s in jsondecode(aws_iam_role_policy.automation.policy).Statement : s.Sid], "SharedTotalTable")
+    error_message = "A grant on a table in another partition does nothing; the key's IAM user grants the table."
+  }
+
+  assert {
+    condition     = jsondecode(jsondecode(aws_ssm_document.spend_limit.content).mainSteps[0].inputs.InputPayload.SharedTotalJson).secret_arn == "arn:aws-us-gov:secretsmanager:us-gov-east-1:111122223333:secret:bedrock-spend-writer-AbCdEf"
+    error_message = "secret_arn reaches the script."
+  }
+}
+
+run "shared_total_across_partitions_needs_a_key" {
+  command = plan
+
+  override_data {
+    target = data.aws_partition.current
+    values = { partition = "aws-us-gov" }
+  }
+
+  variables {
+    shared_total = {
+      table_arn   = "arn:aws:dynamodb:us-east-1:444455556666:table/bedrock-spend-shared"
+      writer_name = "111122223333"
+    }
+  }
+
+  expect_failures = [aws_iam_role_policy.automation]
+}
+
+run "shared_total_table_arn_is_a_table" {
+  command = plan
+
+  variables {
+    shared_total = {
+      table_arn   = "arn:aws:s3:::bedrock-spend-shared"
+      writer_name = "111122223333"
+    }
+  }
+
+  expect_failures = [var.shared_total]
+}
+
+run "shared_total_writer_name_has_no_separator" {
+  command = plan
+
+  variables {
+    shared_total = {
+      table_arn   = "arn:aws:dynamodb:us-east-1:444455556666:table/bedrock-spend-shared"
+      writer_name = "a#b"
+    }
+  }
+
+  expect_failures = [var.shared_total]
+}

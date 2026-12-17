@@ -9,7 +9,7 @@ Bedrock has token quotas per model and per account, and AWS Budgets reports cost
 ```hcl
 module "bedrock_spend_limit" {
   source  = "fizz/bedrock-spend-limit/aws"
-  version = "~> 0.1"
+  version = "~> 1.1"
 
   name    = "bedrock-spend-limit"
   regions = ["us-east-1", "us-west-2"]
@@ -96,6 +96,33 @@ mantle_projects = {
 
 `limits` and overrides stay daily amounts. A period of `month` with a plain limit is the other choice: one monthly total, which a person can spend in a day.
 
+**Warnings lead with the pace.** A warning says how much of the limit is spent against how much of the period is gone, counted in business days as the pacing counts them, and where the rate so far ends the period: `user:colby is under pace: 51% spent, 75% of the week gone. At this rate: about $38.56 of $56.82 by the end of the week.` The spend in each notice is a table with the same columns. With `warn_on_pace = true`, a `warn_at` threshold sends a warning only when the rate so far ends the period over the limit, so half the limit spent with three quarters of the week gone sends nothing. Reaching the limit always notifies.
+
+**One total across accounts.** A person who works in several accounts has a separate limit in each, and none of them sees the others. `shared_total` adds them up. Each instance writes its own spend per principal to one DynamoDB table every run, and the one instance with `notify = true` reads the table, sums each principal's spend across the accounts, and warns on the sum. The others write and send nothing, to SNS or SES:
+
+```hcl
+  shared_total = {
+    table_arn   = "arn:aws:dynamodb:us-east-1:444455556666:table/bedrock-spend-shared"
+    writer_name = "111122223333" # this account's name in the table; one per instance
+    secret_arn  = null           # set when the table is in another partition, see below
+    notify      = true           # on one instance only
+  }
+```
+
+The table has the partition key `period` (string, the start of the period, such as `2026-12-14T00:00:00+00:00`) and the sort key `entry` (string, `<principal key>#<writer_name>`). Each row carries `spend_usd`, `updated_at` and `ttl`; turn on TTL on `ttl`, and DynamoDB deletes a period's rows 35 days after it ends. Every instance owns its own rows and overwrites them each run, so a retried or missed run never counts twice. All instances need the same `period`, and the same principal keys for the same person: with Identity Center, the same user name in every account.
+
+The notice lists each principal's summed spend, with a line under it that splits it by account:
+
+```
+  principal    spent       of limit  on pace for
+  user:colby  $28.92  51% of $56.82       $38.56
+      by account: 007036861653 $20.00, 618826084182 $8.92
+```
+
+Each run also writes a heartbeat row, `#heartbeat#<writer_name>`, whether or not anyone called a model. When another account's heartbeat is more than 15 minutes old (three missed runs at the default schedule), the notifier sends one notice that names it: its counter stopped, and its spend is as of the heartbeat. A failed run, a revoked key or an unreachable table does that; a person who stops calling models does not. When the notifier cannot read the table, it warns on its own account's spend and puts `shared total unavailable` at the top of the notice. A failure to write or read never fails the run; the automation's output reports it under `sharedTotal`.
+
+The notifier needs the same `email` and `mantle_projects` it would have alone. Writers in block mode still block on their own account's spend; only the notifier sees the sum.
+
 **Raising a limit in an emergency** needs no apply. Write the overrides parameter, and the next run reads it:
 
 ```sh
@@ -153,6 +180,21 @@ With `include`, only the listed customer users appear:
 
 **Mantle is counted per project, not per caller.** Calls to `bedrock-mantle` (the OpenAI-compatible endpoint) do not reach the invocation logs. Their tokens are in CloudWatch under `AWS/BedrockMantle`, per project and model. `mantle_projects` names the owner of each project, and the owner's Mantle tokens count toward its limit. A block denies Mantle inference along with `bedrock`. Tokens in a project with no owner, `default` included, are listed in every notice and never blocked, because no one principal is known to have spent them. To make the owner the only caller, give each caller its own project and deny it every other project (the `mantle-attribution` submodule of terraform-aws-bedrock-observability outputs that policy).
 
+**A role cannot cross partitions.** AWS does not let a role in one partition (commercial, GovCloud) assume a role in another, and an IAM policy cannot grant a principal in one partition access to a resource in the other. An instance in GovCloud that writes to a table in commercial therefore holds a commercial access key. Make one IAM user per writer in the table's account, so CloudTrail shows which account wrote and one key can be revoked without the others, and allow it on the table ARN:
+
+| Writer | Actions on the table |
+|---|---|
+| `notify = false` | `dynamodb:PutItem` |
+| `notify = true` | `dynamodb:PutItem`, `dynamodb:Query` |
+
+Store its key in a Secrets Manager secret in the writer's own account, as JSON:
+
+```json
+{"access_key_id": "AKIA...", "secret_access_key": "..."}
+```
+
+and set `shared_total.secret_arn` to it. The automation's role gets `secretsmanager:GetSecretValue` on that one secret and nothing on the table, and the script signs its DynamoDB calls with the key, in the table's Region. A secret encrypted with a customer managed KMS key also needs `kms:Decrypt` on that key for the role (output `role_arn`); the default `aws/secretsmanager` key needs nothing. An instance in the table's partition leaves `secret_arn` null and gets the table actions on its own role. To rotate, make the user's second key, write it to the secret, then delete the first: the next run reads the new one.
+
 **Mantle cache tokens are priced as input.** The Mantle metrics count input and output only.
 
 **A Mantle series quiet for two weeks drops out.** CloudWatch lists a metric only if it had data in the last two weeks, so with `period = "month"`, tokens of a project and model unused for more than two weeks are not counted.
@@ -161,6 +203,6 @@ With `include`, only the listed customer users appear:
 
 ```sh
 terraform test                                    # plan-level checks, mocked provider
-python3 -I tests/test_spend_limit.py              # the script's pure functions
+python3 -I tests/test_spend_limit.py              # the script's pure functions, and a run with faked AWS clients
 python3 -I tests/test_prices.py                   # the price list parser, on saved Price List products
 ```
