@@ -21,6 +21,8 @@ module "bedrock_spend_limit" {
   attach_to_roles = ["app-api", "batch-worker"]
 
   # USD per 1M tokens, keyed by text in the model ID. The longest matching key wins.
+  # A dot, a dash and a space all count as the same separator, so one key covers both
+  # gpt-5.6-terra and gpt-5-6-terra, and a version written either way is priced.
   prices = {
     "claude-sonnet-5-5" = { input = 2.40, output = 12.00, cache_read = 0.12, cache_write = 3.00 }
     "claude-haiku-5-5"  = { input = 0.12, output = 0.60, cache_read = 0.012, cache_write = 0.15 }
@@ -46,7 +48,7 @@ module "bedrock_logging_east" {
 uv run scripts/prices.py prices.json us-gov-east-1 us-gov-west-1
 ```
 
-It reads the standard on-demand rates of every Bedrock model in the Regions given, and leaves out batch, flex, priority, global, long-context and one-hour cache-write rates, as the module counts standard rates. A model listed in only one Region applies to all of them. Where Regions disagree the higher price wins, so the limit does not under-count, and the script prints each disagreement. The keys come from the Price List: a key that is in no model ID you call does nothing.
+It reads the standard on-demand rates of every Bedrock model in the Regions given, and leaves out batch, flex, priority, global, long-context and one-hour cache-write rates, as the module counts standard rates. A model listed in only one Region applies to all of them. Where Regions disagree the higher price wins, so the limit does not under-count, and the script prints each disagreement. The keys come from the Price List: a key that is in no model ID you call does nothing. The Price List names a version as the vendor writes it in prose, so a generated key can separate a version with a dot where the model ID uses a dash. A dot, a dash and a space all count as the same separator, so either spelling prices the model.
 
 The file has no `default` entry. Add it in your configuration, set to the most expensive model you allow:
 

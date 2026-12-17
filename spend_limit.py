@@ -296,12 +296,25 @@ def mantle_rows(totals, projects):
     ]
 
 
+def flatten(name):
+    """A model name with every separator written the same way, to compare two names.
+
+    Vendors separate a version differently, so a price key and the model ID it belongs
+    to can disagree on one character. Anthropic's ID is claude-3-5-sonnet and OpenAI's
+    is gpt-5.6-terra, from a price list that says "Claude 3.5 Sonnet" and "GPT-5.6
+    Terra". A key is looked for inside the model ID, so a key that keeps the dot is
+    never found in an ID that uses a dash. The model then takes the default price, and
+    nothing says that it did.
+    """
+    return re.sub(r"[ ._-]+", "-", name.strip().lower())
+
+
 def price(row, prices):
     """USD for one row of the query: tokens of one principal for one model."""
-    model = row.get("modelId", "")
+    model = flatten(row.get("modelId", ""))
     rate = prices["default"]
-    for key in sorted(prices, key=len, reverse=True):
-        if key != "default" and key in model:
+    for key in sorted(prices, key=lambda name: len(flatten(name)), reverse=True):
+        if key != "default" and flatten(key) in model:
             rate = prices[key]
             break
     usd = 0.0
