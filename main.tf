@@ -237,6 +237,7 @@ resource "aws_ssm_document" "spend_limit" {
           WorkloadLimitUsd   = local.workload_limit_usd
           LimitsJson         = jsonencode(var.limits)
           WarnAtJson         = jsonencode(var.warn_at)
+          WarnOnPace         = tostring(var.warn_on_pace)
           PricesJson         = jsonencode(var.prices)
           HumanPatternsJson  = jsonencode(var.human_role_patterns)
           ExemptPatternsJson = jsonencode(var.exempt_patterns)

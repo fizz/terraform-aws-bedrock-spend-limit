@@ -279,6 +279,60 @@ class MantleUnattributed(unittest.TestCase):
         text = sl.notice(self.notes, "", "day", {}, include={"user:jane"}, unattributed={"default": 1.0})
         self.assertIn("  default: $1.00", text)
 
+    def test_zero_projects_are_left_out_and_the_section_with_them(self):
+        text = sl.notice(self.notes, "", "day", {"user:jane": 40.0}, unattributed={"default": 0.0, "proj_a": 0.00001})
+        self.assertNotIn("Mantle", text)
+        text = sl.notice(self.notes, "", "day", {"user:jane": 40.0}, unattributed={"default": 0.0, "proj_a": 2.0})
+        self.assertEqual(text.split("\n")[-2:], ["Mantle spend in projects with no owner (USD):", "  proj_a: $2.00"])
+
+
+class Pace(unittest.TestCase):
+    # Thursday 2026-12-17 17:36 UTC: Monday to Wednesday done, Thursday 73% done.
+    THURSDAY = dt.datetime(2026, 12, 17, 17, 36, tzinfo=dt.timezone.utc)
+
+    def test_week_counts_business_days(self):
+        self.assertAlmostEqual(sl.elapsed_fraction("week", self.THURSDAY), (3 + 17.6 / 24) / 5)
+
+    def test_weekend_counts_the_whole_week_gone(self):
+        saturday = dt.datetime(2026, 12, 19, 9, 0, tzinfo=dt.timezone.utc)
+        self.assertEqual(sl.elapsed_fraction("week", saturday), 1.0)
+
+    def test_holiday_counts_nothing(self):
+        # Christmas Friday 2026-12-25: Thursday noon is 3.5 of 4 business days.
+        thursday = dt.datetime(2026, 12, 24, 12, 0, tzinfo=dt.timezone.utc)
+        self.assertAlmostEqual(sl.elapsed_fraction("week", thursday, {dt.date(2026, 12, 25)}), 3.5 / 4)
+
+    def test_day_counts_the_clock(self):
+        self.assertAlmostEqual(sl.elapsed_fraction("day", self.THURSDAY), 17.6 / 24)
+
+    def test_no_rate_before_the_period_starts(self):
+        self.assertIsNone(sl.projected(10.0, 0.0))
+        self.assertEqual(sl.projected(10.0, 0.5), 20.0)
+
+    def test_warning_leads_with_pace(self):
+        p = {"key": "user:colby", "kind": "human", "name": "colby"}
+        self.assertEqual(
+            sl.warning(p, 28.92, 56.82, 0.75, "week"),
+            "user:colby is under pace: 51% spent, 75% of the week gone. At this rate: about $38.56 of $56.82 by the end of the week.",
+        )
+        self.assertTrue(sl.warning(p, 50.0, 56.82, 0.5, "week").startswith("user:colby is over pace: 88% spent"))
+
+    def test_spend_is_a_table_with_the_pace(self):
+        text = sl.notice(
+            [("user:colby", "x")], "", "week", {"user:colby": 28.92, "user:gary": 21.41},
+            limits={"user:colby": 56.82, "user:gary": 56.82}, elapsed=0.75,
+        )
+        self.assertEqual(
+            text.split("\n")[1:],
+            [
+                "",
+                "Spend this week, 75% of the week gone (USD):",
+                "  principal    spent       of limit  on pace for",
+                "  user:colby  $28.92  51% of $56.82       $38.56",
+                "  user:gary   $21.41  38% of $56.82       $28.55",
+            ],
+        )
+
 
 class PrincipalFromKey(unittest.TestCase):
     def test_user_is_human_by_session(self):

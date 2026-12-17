@@ -86,6 +86,12 @@ variable "warn_at" {
   }
 }
 
+variable "warn_on_pace" {
+  description = "Send a warn_at warning only when the spend so far, at its rate so far, ends the period over the limit. Half the limit spent with three quarters of the week gone is on track and sends nothing. Reaching the limit always notifies."
+  type        = bool
+  default     = false
+}
+
 variable "block_minutes" {
   description = "How long a block lasts. 0 blocks until the period ends. Has no effect when enforcement = warn."
   type        = number

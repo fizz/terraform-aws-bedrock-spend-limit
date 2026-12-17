@@ -86,14 +86,17 @@ def usd(x):
     return f"${x:,.2f}" if abs(x) >= 1 else f"${x:.4f}"
 
 
-def notice(notes, pacing, period, spend, exclude=(), include=None, unattributed=None):
+def notice(notes, pacing, period, spend, exclude=(), include=None, unattributed=None, limits=None, elapsed=None):
     """The text of a notice: the notes, the pacing, and each principal's spend.
 
     notes are (principal key, text) pairs. Notes and spend of the principals in exclude
     are left out. When include is not None, only the principals in it stay in; a note
     with no principal key stays in either way. Returns None when no note is left.
     unattributed is Mantle spend per project that has no owner. It is not a principal,
-    so no filter removes it, and it never makes a notice by itself.
+    so no filter removes it, and it never makes a notice by itself. A project whose
+    spend rounds to $0.0000 is left out, and the section with it when none is left.
+    With limits (USD per principal key) and elapsed (elapsed_fraction), the spend is a
+    table: spent, share of the limit, and where the rate so far ends the period.
     """
     def shown(key):
         return key not in exclude and (include is None or key in include)
@@ -101,13 +104,30 @@ def notice(notes, pacing, period, spend, exclude=(), include=None, unattributed=
     texts = [text for key, text in notes if key is None or shown(key)]
     if not texts:
         return None
-    ranked = sorted(spend.items(), key=lambda kv: -kv[1])
-    orphans = sorted((unattributed or {}).items(), key=lambda kv: -kv[1])
+    ranked = [(k, v) for k, v in sorted(spend.items(), key=lambda kv: -kv[1]) if shown(k)]
+    orphans = [(k, v) for k, v in sorted((unattributed or {}).items(), key=lambda kv: -kv[1]) if v >= 0.00005]
+    if limits is not None and elapsed is not None:
+        lines = [f"Spend this {period}, {elapsed:.0%} of the {period} gone (USD):"]
+        if ranked:
+            lines += spend_table(
+                [("principal", "spent", "of limit", "on pace for")]
+                + [
+                    (
+                        k,
+                        usd(v),
+                        f"{v / limits[k]:.0%} of {usd(limits[k])}" if limits.get(k) else "",
+                        usd(projected(v, elapsed)) if projected(v, elapsed) is not None else "",
+                    )
+                    for k, v in ranked
+                ]
+            )
+    else:
+        lines = [f"Spend this {period} (USD):"] + [f"  {k}: {usd(v)}" for k, v in ranked]
     return "\n".join(
         texts
         + ([pacing] if pacing else [])
-        + ["", f"Spend this {period} (USD):"]
-        + [f"  {k}: {usd(v)}" for k, v in ranked if shown(k)]
+        + [""]
+        + lines
         + (["", "Mantle spend in projects with no owner (USD):"] if orphans else [])
         + [f"  {k}: {usd(v)}" for k, v in orphans]
     )
@@ -144,6 +164,37 @@ def paced_limit(monthly_usd, now, holidays, period="day"):
         )
         return rate * days, days
     raise ValueError(f"pacing is not defined for period {period!r}")
+
+
+def elapsed_fraction(period, now, holidays=frozenset()):
+    """How much of now's period has passed, from 0 to 1, counted the way the limit paces.
+
+    A day counts by the clock. A week or a month counts business days, as paced_limit
+    does: each business day before today counts whole, today counts by the clock if it
+    is a business day, and weekends and holidays count nothing. A period with no
+    business day in it counts by the clock.
+    """
+    start, end = period_bounds(period, now)
+    clock = (now - start) / (end - start)
+    if period == "day":
+        return clock
+    total = passed = 0.0
+    for n in range((end - start).days):
+        day = start + dt.timedelta(days=n)
+        if day.weekday() >= 5 or day.date() in holidays:
+            continue
+        total += 1
+        if day + dt.timedelta(days=1) <= now:
+            passed += 1
+        elif day <= now:
+            passed += (now - day) / dt.timedelta(days=1)
+    return passed / total if total else clock
+
+
+def projected(spent, elapsed):
+    """Spend at the end of the period if it goes on at the rate so far. None before any
+    of the period has passed, when there is no rate yet."""
+    return spent / elapsed if elapsed > 0 else None
 
 
 def principal_of(arn, human_patterns, exempt_patterns):
@@ -254,10 +305,31 @@ def limit_for(principal, limits, overrides, defaults, now):
     return float(defaults[principal["kind"]])
 
 
-def warning(principal, spent, limit):
+def warning(principal, spent, limit, elapsed=None, period=None):
+    """One principal's warning line. With elapsed, the line leads with the pace: the share
+    of the limit spent against the share of the period gone, and where the rate so far
+    ends the period."""
+    if elapsed is not None and elapsed > 0:
+        pace = "over pace" if spent / limit > elapsed else "under pace"
+        end = projected(spent, elapsed)
+        return (
+            f"{principal['key']} is {pace}: {spent / limit:.0%} spent, {elapsed:.0%} of the {period} gone."
+            f" At this rate: about {usd(end)} of {usd(limit)} by the end of the {period}."
+        )
     # A person has "their" limit, a workload role or IAM user "its".
     owner = "their" if principal["kind"] == "human" else "its"
     return f"warning: {principal['key']} spent {usd(spent)}, {spent / limit:.0%} of {owner} {usd(limit)} limit"
+
+
+def spend_table(rows):
+    """Rows of strings as a plain-text table: the first column left-aligned, the rest
+    right-aligned, two spaces apart. Email clients show it in any font as long as the
+    columns line up in a fixed-width one; SNS email is fixed-width."""
+    widths = [max(len(r[i]) for r in rows) for i in range(len(rows[0]))]
+    return [
+        "  " + "  ".join(c.ljust(w) if i == 0 else c.rjust(w) for i, (c, w) in enumerate(zip(r, widths))).rstrip()
+        for r in rows
+    ]
 
 
 def deny_statement(principal, until):
@@ -296,9 +368,13 @@ def handler(events, context):
     block_minutes = int(cfg["BlockMinutes"])
     human = float(cfg["HumanLimitUsd"])
     pacing = ""
+    holidays = {dt.date.fromisoformat(d) for d in json.loads(cfg.get("HolidaysJson") or "[]")}
+    elapsed = elapsed_fraction(period, now, holidays)
+    # With WarnOnPace, a threshold warning goes out only when the rate so far ends the
+    # period over the limit. Half the limit spent with most of the week gone is on track.
+    warn_on_pace = str(cfg.get("WarnOnPace", "false")).lower() == "true"
     if cfg.get("MonthlyBudgetUsd"):
         budget = float(cfg["MonthlyBudgetUsd"])
-        holidays = {dt.date.fromisoformat(d) for d in json.loads(cfg.get("HolidaysJson") or "[]")}
         human, period_days = paced_limit(budget, now, holidays, period)
         if period == "week":
             pacing = (
@@ -394,14 +470,17 @@ def handler(events, context):
 
     # Warnings and, in block mode, new blocks. In warn mode a principal at its limit
     # gets one notice per period and nothing else.
+    limit_of = {}
     for key, spent in sorted(spend.items()):
         p = who[key]
         limit = limit_for(p, limits, overrides, defaults, now)
+        limit_of[key] = limit
         entry = pstate.setdefault(key, {"warned": [], "sid": None})
+        on_track = warn_on_pace and (projected(spent, elapsed) or 0) < limit
         for frac in warn_at:
-            if spent >= frac * limit and frac not in entry["warned"] and spent < limit:
+            if spent >= frac * limit and frac not in entry["warned"] and spent < limit and not on_track:
                 entry["warned"].append(frac)
-                notes.append((key, warning(p, spent, limit)))
+                notes.append((key, warning(p, spent, limit, elapsed, period)))
         if spent >= limit and "limit" not in entry["warned"]:
             entry["warned"].append("limit")
             if warn_only:
@@ -433,10 +512,10 @@ def handler(events, context):
             set(email.get("exclude") or []) if email else set(),
             None if not (email and email.get("include")) else set(email["include"]),
         )
-        message = notice(out_notes, pacing, cfg["Period"], spend, *shown, unattributed)
+        message = notice(out_notes, pacing, cfg["Period"], spend, *shown, unattributed, limit_of, elapsed)
         if message and cfg.get("TopicArn"):
             boto3.client("sns").publish(TopicArn=cfg["TopicArn"], Subject=subject, Message=message)
-        body = email and notice(out_notes, pacing, cfg["Period"], spend, *shown, unattributed)
+        body = email and notice(out_notes, pacing, cfg["Period"], spend, *shown, unattributed, limit_of, elapsed)
         if body:
             _send_email(email, subject, body)
 
