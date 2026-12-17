@@ -14,6 +14,10 @@ Runs inside SSM Automation (aws:executeScript) on a schedule. Each run:
    each deny ending by itself through aws:CurrentTime even if this script stops.
    With enforcement = warn there are no deny statements: any still in the policy are
    removed, and a principal at its limit gets one notice per period instead.
+5. With a shared total, writes this account's spend per principal to one DynamoDB
+   table that several accounts share, with a heartbeat row. A writer sends nothing.
+   The notifier also reads the table, warns on each principal's spend summed across
+   the accounts, and names any account whose heartbeat is more than 15 minutes old.
 
 Principals:
   human     a role session whose role name matches a human pattern (by default
@@ -40,6 +44,11 @@ PLACEHOLDER = {
     "Resource": "*",
     "Condition": {"StringEquals": {"aws:userid": "no-principal-has-this-id"}},
 }
+HEARTBEAT = "#heartbeat#"
+# Three missed 5-minute runs.
+STALE_AFTER = dt.timedelta(minutes=15)
+# DynamoDB deletes a week's rows this long after the week ends.
+SHARED_TTL = dt.timedelta(days=35)
 INFERENCE_ACTIONS = [
     "bedrock:InvokeModel",
     "bedrock:InvokeModelWithResponseStream",
@@ -86,7 +95,10 @@ def usd(x):
     return f"${x:,.2f}" if abs(x) >= 1 else f"${x:.4f}"
 
 
-def notice(notes, pacing, period, spend, exclude=(), include=None, unattributed=None, limits=None, elapsed=None):
+def notice(
+    notes, pacing, period, spend, exclude=(), include=None, unattributed=None, limits=None, elapsed=None,
+    breakdown=None, header=(),
+):
     """The text of a notice: the notes, the pacing, and each principal's spend.
 
     notes are (principal key, text) pairs. Notes and spend of the principals in exclude
@@ -97,6 +109,9 @@ def notice(notes, pacing, period, spend, exclude=(), include=None, unattributed=
     spend rounds to $0.0000 is left out, and the section with it when none is left.
     With limits (USD per principal key) and elapsed (elapsed_fraction), the spend is a
     table: spent, share of the limit, and where the rate so far ends the period.
+    breakdown ({principal key: {account: USD}}, from a shared total) adds a line under
+    each principal with its spend per account. header lines go first, ahead of the
+    notes; they never make a notice by themselves.
     """
     def shown(key):
         return key not in exclude and (include is None or key in include)
@@ -109,7 +124,7 @@ def notice(notes, pacing, period, spend, exclude=(), include=None, unattributed=
     if limits is not None and elapsed is not None:
         lines = [f"Spend this {period}, {elapsed:.0%} of the {period} gone (USD):"]
         if ranked:
-            lines += spend_table(
+            table = spend_table(
                 [("principal", "spent", "of limit", "on pace for")]
                 + [
                     (
@@ -121,10 +136,16 @@ def notice(notes, pacing, period, spend, exclude=(), include=None, unattributed=
                     for k, v in ranked
                 ]
             )
+            lines.append(table[0])
+            for (k, _), row in zip(ranked, table[1:]):
+                lines += [row] + by_account(k, breakdown)
     else:
-        lines = [f"Spend this {period} (USD):"] + [f"  {k}: {usd(v)}" for k, v in ranked]
+        lines = [f"Spend this {period} (USD):"]
+        for k, v in ranked:
+            lines += [f"  {k}: {usd(v)}"] + by_account(k, breakdown)
     return "\n".join(
-        texts
+        list(header)
+        + texts
         + ([pacing] if pacing else [])
         + [""]
         + lines
@@ -332,6 +353,108 @@ def spend_table(rows):
     ]
 
 
+def by_account(key, breakdown):
+    """The line under a principal's spend that splits it by account, largest first.
+    Empty without a breakdown for that principal."""
+    accounts = (breakdown or {}).get(key)
+    if not accounts:
+        return []
+    parts = [f"{w} {usd(v)}" for w, v in sorted(accounts.items(), key=lambda wv: (-wv[1], wv[0]))]
+    return ["      by account: " + ", ".join(parts)]
+
+
+def shared_items(spend, writer, period_start, period_end, now):
+    """The DynamoDB items one run writes to the shared table, in low-level client form:
+    one row per principal with its spend this period, then the heartbeat row.
+
+    Every account owns its own rows and overwrites them each run, so a retried or missed
+    run never counts twice.
+    """
+    period = {"S": period_start.isoformat()}
+    stamp = {"S": now.strftime("%Y-%m-%dT%H:%M:%SZ")}
+    ttl = {"N": str(int((period_end + SHARED_TTL).timestamp()))}
+    rows = [
+        {
+            "period": period,
+            "entry": {"S": f"{key}#{writer}"},
+            "spend_usd": {"N": f"{spent:.6f}"},
+            "updated_at": stamp,
+            "ttl": ttl,
+        }
+        for key, spent in sorted(spend.items())
+    ]
+    return rows + [{"period": period, "entry": {"S": HEARTBEAT + writer}, "updated_at": stamp, "ttl": ttl}]
+
+
+def parse_shared(items):
+    """Items read back from the shared table, as ({writer: {principal key: USD}},
+    {writer: last heartbeat})."""
+    per_writer, beats = {}, {}
+    for item in items:
+        entry = item["entry"]["S"]
+        if entry.startswith(HEARTBEAT):
+            beats[entry[len(HEARTBEAT):]] = parse(item["updated_at"]["S"])
+            continue
+        key, _, writer = entry.rpartition("#")
+        if key and writer and "spend_usd" in item:
+            per_writer.setdefault(writer, {})[key] = float(item["spend_usd"]["N"])
+    return per_writer, beats
+
+
+def combine_shared(per_writer, self_writer, own_spend):
+    """Each principal's spend summed across accounts, and the split by account.
+
+    This account's spend comes from this run, not the table, so a read that lags the
+    write cannot drop it. Rows of zero from other accounts add nothing and are left out.
+    """
+    writers = {w: {k: v for k, v in rows.items() if v > 0} for w, rows in per_writer.items() if w != self_writer}
+    writers[self_writer] = dict(own_spend)
+    totals, breakdown = {}, {}
+    for writer, rows in writers.items():
+        for key, spent in rows.items():
+            totals[key] = totals.get(key, 0.0) + spent
+            breakdown.setdefault(key, {})[writer] = spent
+    return totals, breakdown
+
+
+def stale_writers(beats, now, self_writer, max_age=STALE_AFTER):
+    """(writer, last heartbeat) of each other account whose counter has not run within
+    max_age. A developer who stops calling models keeps a fresh heartbeat; only a failed
+    run, a revoked key or an unreachable table makes one stale."""
+    return [(w, t) for w, t in sorted(beats.items()) if w != self_writer and now - t > max_age]
+
+
+def stale_line(writer, at):
+    return (
+        f"shared total: the counter in {writer} stopped. Its spend is as of"
+        f" {at:%Y-%m-%d %H:%M} UTC, its last heartbeat."
+    )
+
+
+def unavailable_line(writer, error):
+    return (
+        f"shared total unavailable ({error}): this notice counts only the spend in {writer},"
+        " not the other accounts'."
+    )
+
+
+def deliveries(message, body, topic_arn, email, notify):
+    """Where a notice goes: ("sns", text) and ("ses", text). A writer of a shared total
+    (notify false) sends nothing, whatever it has to say."""
+    if not notify:
+        return []
+    out = []
+    if message and topic_arn:
+        out.append(("sns", message))
+    if email and body:
+        out.append(("ses", body))
+    return out
+
+
+def previous_period_start(period, period_start):
+    return period_bounds(period, period_start - dt.timedelta(seconds=1))[0]
+
+
 def deny_statement(principal, until):
     digest = hashlib.sha1(principal["key"].encode()).hexdigest()[:8]
     sid = SID_PREFIX + re.sub(r"[^A-Za-z0-9]", "", principal["name"].title())[:48] + digest
@@ -468,6 +591,57 @@ def handler(events, context):
                 who[key] = principal_from_key(key, cfg["Partition"], cfg["AccountId"])
                 spend[key] = spend.get(key, 0.0) + price(row, prices)
 
+    # The shared total. Every instance writes its own rows; only the notifier reads the
+    # table and warns on the combined spend. A failure here never fails the run: the
+    # notifier's heartbeat check is what reports a writer that cannot write.
+    shared = json.loads(cfg.get("SharedTotalJson") or "null")
+    notify = shared is None or bool(shared.get("notify"))
+    header, breakdown, shared_out = [], None, None
+    if shared:
+        writer = shared["writer_name"]
+        shared_out = {"writer": writer}
+        # A principal counted from the end of a block may have no spend since; its row
+        # still has to drop to zero.
+        own = {k: spend.get(k, 0.0) for k in set(spend) | {k for k, v in pstate.items() if v.get("since")}}
+        table = None
+        try:
+            table = _shared_client(shared)
+            if not dry_run:
+                for item in shared_items(own, writer, period_start, period_end, now):
+                    table.put_item(TableName=_table_name(shared["table_arn"]), Item=item)
+                shared_out["written"] = len(own) + 1
+        except Exception as exc:  # noqa: BLE001 - reported, and seen by the notifier as a stale heartbeat
+            shared_out["writeError"] = str(exc)
+        if notify:
+            try:
+                if table is None:
+                    raise RuntimeError(shared_out.get("writeError", "no table client"))
+                name = _table_name(shared["table_arn"])
+                per_writer, beats = parse_shared(_shared_query(table, name, period_start.isoformat()))
+                _, earlier = parse_shared(
+                    _shared_query(table, name, previous_period_start(period, period_start).isoformat(), HEARTBEAT)
+                )
+                # A writer that stopped before this period began has no row in it yet.
+                beats = {**earlier, **beats}
+                spend, breakdown = combine_shared(per_writer, writer, spend)
+                for key in spend:
+                    if key not in who:
+                        who[key] = principal_from_key(key, cfg["Partition"], cfg["AccountId"])
+                # Each stopped counter makes one notice per period; after that it rides
+                # along at the top of any other notice.
+                announced = set(state.get("stale") or [])
+                stale = stale_writers(beats, now, writer)
+                for w, at in stale:
+                    if w in announced:
+                        header.append(stale_line(w, at))
+                    else:
+                        notes.append((None, stale_line(w, at)))
+                state["stale"] = [w for w, _ in stale]
+                shared_out.update({"writers": sorted(set(per_writer) | {writer}), "stale": state["stale"]})
+            except Exception as exc:  # noqa: BLE001 - the notice falls back to this account's spend
+                header.insert(0, unavailable_line(writer, exc))
+                shared_out["readError"] = str(exc)
+
     # Warnings and, in block mode, new blocks. In warn mode a principal at its limit
     # gets one notice per period and nothing else.
     limit_of = {}
@@ -512,12 +686,13 @@ def handler(events, context):
             set(email.get("exclude") or []) if email else set(),
             None if not (email and email.get("include")) else set(email["include"]),
         )
-        message = notice(out_notes, pacing, cfg["Period"], spend, *shown, unattributed, limit_of, elapsed)
-        if message and cfg.get("TopicArn"):
-            boto3.client("sns").publish(TopicArn=cfg["TopicArn"], Subject=subject, Message=message)
-        body = email and notice(out_notes, pacing, cfg["Period"], spend, *shown, unattributed, limit_of, elapsed)
-        if body:
-            _send_email(email, subject, body)
+        message = notice(out_notes, pacing, cfg["Period"], spend, *shown, unattributed, limit_of, elapsed, breakdown, header)
+        body = email and message
+        for channel, text in deliveries(message, body, cfg.get("TopicArn"), email, notify):
+            if channel == "sns":
+                boto3.client("sns").publish(TopicArn=cfg["TopicArn"], Subject=subject, Message=text)
+            else:
+                _send_email(email, subject, text)
 
     return {
         "dryRun": dry_run,
@@ -526,7 +701,50 @@ def handler(events, context):
         "notes": [text for _, text in notes],
         "spend": {k: round(v, 4) for k, v in spend.items()},
         "mantleUnattributed": {k: round(v, 4) for k, v in unattributed.items()},
+        "sharedTotal": shared_out,
     }
+
+
+def _table_name(table_arn):
+    return table_arn.split(":table/", 1)[1]
+
+
+def _shared_client(shared):
+    """A DynamoDB client for the shared table, in the table's Region.
+
+    In another partition no role can be assumed, so the client signs with the access
+    key in shared["secret_arn"]: JSON {"access_key_id": ..., "secret_access_key": ...}.
+    """
+    region = shared["table_arn"].split(":")[3]
+    if not shared.get("secret_arn"):
+        return boto3.client("dynamodb", region_name=region)
+    secret = json.loads(boto3.client("secretsmanager").get_secret_value(SecretId=shared["secret_arn"])["SecretString"])
+    session = boto3.session.Session(
+        aws_access_key_id=secret["access_key_id"],
+        aws_secret_access_key=secret["secret_access_key"],
+        region_name=region,
+    )
+    return session.client("dynamodb")
+
+
+def _shared_query(table, name, period, prefix=None):
+    """Every item of one period, or only the entries that start with prefix."""
+    condition = "#p = :p" + (" AND begins_with(#e, :e)" if prefix else "")
+    names = {"#p": "period", **({"#e": "entry"} if prefix else {})}
+    values = {":p": {"S": period}, **({":e": {"S": prefix}} if prefix else {})}
+    items, start = [], None
+    while True:
+        page = table.query(
+            TableName=name,
+            KeyConditionExpression=condition,
+            ExpressionAttributeNames=names,
+            ExpressionAttributeValues=values,
+            **({"ExclusiveStartKey": start} if start else {}),
+        )
+        items += page.get("Items", [])
+        start = page.get("LastEvaluatedKey")
+        if not start:
+            return items
 
 
 def _mantle_totals(region, start, end):

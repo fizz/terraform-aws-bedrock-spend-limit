@@ -4,6 +4,7 @@
 #     reads:  Bedrock invocation logs in each Region, through Logs Insights
 #     writes: deny statements in one managed policy, as a new policy version
 #     tells:  SNS, on warnings, blocks and unblocks; and SES, when var.email is set
+#     shares: this account's spend in a DynamoDB table, when var.shared_total is set
 #
 # The managed policy does nothing until it is attached: to roles through
 # attach_to_roles, or by name in an Identity Center permission set.
@@ -30,6 +31,12 @@ locals {
   # The bare address of var.email.from, which may carry a display name.
   emails       = var.email == null ? [] : [var.email]
   from_address = [for e in local.emails : regex("([^<>\\s]+@[^<>\\s]+)>?\\s*$", e.from)[0]]
+
+  # The shared total signs in to its table with this account's role when the table is in
+  # this partition, and with the access key in secret_arn when it is not.
+  shared         = var.shared_total == null ? [] : [var.shared_total]
+  shared_by_key  = [for s in local.shared : s if s.secret_arn != null]
+  shared_by_role = [for s in local.shared : s if s.secret_arn == null]
 }
 
 # -----------------------------------------------------------------------------
@@ -193,8 +200,42 @@ resource "aws_iam_role_policy" "automation" {
         ]
         Condition = { StringEquals = { "ses:FromAddress" = a } }
       }
+      ], [
+      # The shared total's table, in this partition: write this account's rows, and read
+      # the period's rows when this instance sends the notices.
+      for s in local.shared_by_role : {
+        Sid      = "SharedTotalTable"
+        Effect   = "Allow"
+        Action   = s.notify ? ["dynamodb:PutItem", "dynamodb:Query"] : ["dynamodb:PutItem"]
+        Resource = s.table_arn
+      }
+      ], [
+      # The shared total's table, in another partition: only the access key for it. The
+      # key's own IAM user grants the table actions.
+      for s in local.shared_by_key : {
+        Sid      = "SharedTotalKey"
+        Effect   = "Allow"
+        Action   = ["secretsmanager:GetSecretValue"]
+        Resource = s.secret_arn
+      }
     ])
   })
+
+  lifecycle {
+    precondition {
+      condition = alltrue([
+        for s in local.shared : s.secret_arn != null || split(":", s.table_arn)[1] == local.partition
+      ])
+      error_message = "shared_total.table_arn is in another partition, where this account's role cannot reach it. Set shared_total.secret_arn to a secret holding an access key for the table's account."
+    }
+
+    precondition {
+      condition = alltrue([
+        for s in local.shared_by_key : split(":", s.secret_arn)[1] == local.partition
+      ])
+      error_message = "shared_total.secret_arn must be a secret in this account's partition."
+    }
+  }
 }
 
 resource "aws_ssm_document" "spend_limit" {
@@ -251,6 +292,7 @@ resource "aws_ssm_document" "spend_limit" {
           OverrideParameter  = aws_ssm_parameter.overrides.name
           TopicArn           = aws_sns_topic.alerts.arn
           EmailJson          = var.email == null ? "" : jsonencode(var.email)
+          SharedTotalJson    = var.shared_total == null ? "" : jsonencode(var.shared_total)
           DryRun             = "{{ DryRun }}"
         }
       }
