@@ -1,7 +1,9 @@
 name: prices
 
-# Regenerates prices/aws-us-gov.json from the AWS Price List and opens a pull request
-# when a price changes. The Price List API is in the commercial partition and answers
+# Regenerates prices/aws-us-gov.json from the AWS Price List and commits it to main
+# when a price changes, then merges it. The tests run in this job, before the pull
+# request: the merge commit carries GITHUB_TOKEN, which starts no workflow, so
+# ci.yml does not run on main after the merge. The Price List API is in the commercial partition and answers
 # for GovCloud Regions too, so the role is a commercial-account role that needs only
 # pricing:GetProducts. Set its ARN in the repository secret PRICING_ROLE_ARN.
 
@@ -55,6 +57,9 @@ jobs:
           python -m pip install --quiet boto3
           python -I scripts/prices.py prices/aws-us-gov.json us-gov-east-1 us-gov-west-1 2>&1 | tee prices-run.log
 
+      - name: test the new prices
+        run: python -I tests/test_prices.py -v
+
       - name: pull request body
         run: |
           {
@@ -67,6 +72,7 @@ jobs:
           rm prices-run.log
 
       - uses: peter-evans/create-pull-request@v7
+        id: pull_request
         with:
           branch: prices/aws-us-gov
           delete-branch: true
@@ -74,3 +80,10 @@ jobs:
           commit-message: Update GovCloud Bedrock prices from the AWS Price List
           title: Update GovCloud Bedrock prices
           body-path: ${{ runner.temp }}/body.md
+
+      - name: merge it
+        if: steps.pull_request.outputs.pull-request-number
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PULL_REQUEST: ${{ steps.pull_request.outputs.pull-request-number }}
+        run: gh api -X PUT "repos/$GITHUB_REPOSITORY/pulls/$PULL_REQUEST/merge" -f merge_method=merge
