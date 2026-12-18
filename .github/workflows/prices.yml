@@ -3,7 +3,7 @@ name: prices
 # Regenerates prices/aws-us-gov.json from the AWS Price List and opens a pull request
 # when a price changes. The Price List API is in the commercial partition and answers
 # for GovCloud Regions too, so the role is a commercial-account role that needs only
-# pricing:GetProducts. Set its ARN in the repository variable PRICING_ROLE_ARN.
+# pricing:GetProducts. Set its ARN in the repository secret PRICING_ROLE_ARN.
 
 on:
   schedule:
@@ -32,10 +32,10 @@ jobs:
     steps:
       - name: role is configured
         env:
-          PRICING_ROLE_ARN: ${{ vars.PRICING_ROLE_ARN }}
+          PRICING_ROLE_ARN: ${{ secrets.PRICING_ROLE_ARN }}
         run: |
           if [ -z "$PRICING_ROLE_ARN" ]; then
-            echo "::error::Set the repository variable PRICING_ROLE_ARN to a role this repository's OIDC token may assume, with pricing:GetProducts."
+            echo "::error::Set the repository secret PRICING_ROLE_ARN to a role this repository's OIDC token may assume, with pricing:GetProducts."
             exit 1
           fi
 
@@ -47,7 +47,7 @@ jobs:
 
       - uses: aws-actions/configure-aws-credentials@v4
         with:
-          role-to-assume: ${{ vars.PRICING_ROLE_ARN }}
+          role-to-assume: ${{ secrets.PRICING_ROLE_ARN }}
           aws-region: us-east-1
 
       - name: price list

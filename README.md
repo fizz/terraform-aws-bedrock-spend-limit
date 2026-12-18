@@ -62,7 +62,8 @@ The Price List API answers only in us-east-1 and only to commercial credentials,
 
 `prices/aws-us-gov.json` in this repository is the file for us-gov-east-1 and us-gov-west-1. The `prices` workflow regenerates it every Monday and opens a pull request when a price changes. To run it in a fork:
 
-- set the repository variable `PRICING_ROLE_ARN` to a role in a commercial account that trusts `token.actions.githubusercontent.com` for this repository and allows `pricing:GetProducts`
+- set the repository secret `PRICING_ROLE_ARN` to a role in a commercial account that trusts `token.actions.githubusercontent.com` for this repository and allows `pricing:GetProducts`. Actions masks a secret in run logs and prints a variable in full
+- write the role's trust policy against the subject claim the token actually carries. A repository with immutable identifiers enabled sends `repo:<owner>@<owner-id>/<repo>@<repo-id>:ref:refs/heads/main`, not `repo:<owner>/<repo>:ref:refs/heads/main`, and a pattern written against the names matches neither the ids nor anything else. A mismatch fails as `Not authorized to perform sts:AssumeRoleWithWebIdentity`, with the claim visible in the account's CloudTrail
 - allow GitHub Actions to create pull requests, in Settings > Actions > General
 
 A pull request opened by the workflow's token does not start `ci`. Close and reopen it to run the checks.
