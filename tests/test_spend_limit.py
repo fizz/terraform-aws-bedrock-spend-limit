@@ -19,6 +19,13 @@ _spec = importlib.util.spec_from_file_location(
 sl = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(sl)
 
+# The price keys come from scripts/prices.py, so the two are tested together as well.
+_prices_spec = importlib.util.spec_from_file_location(
+    "prices", pathlib.Path(__file__).resolve().parent.parent / "scripts" / "prices.py"
+)
+pr = importlib.util.module_from_spec(_prices_spec)
+_prices_spec.loader.exec_module(pr)
+
 UTC = dt.timezone.utc
 HUMAN = [r"^AWSReservedSSO_"]
 PRICES = {
@@ -146,6 +153,36 @@ class Price(unittest.TestCase):
     def test_missing_cache_rate_falls_back_to_input(self):
         row = {"modelId": "openai.gpt-oss-20b-1:0", "cache_read_tokens": "1000000"}
         self.assertAlmostEqual(sl.price(row, PRICES), 0.084)
+
+    def test_a_dotted_key_prices_a_dashed_model(self):
+        prices = {"gpt-5.6-terra": {"input": 2.2, "output": 13.2}, "default": PRICES["default"]}
+        row = {"modelId": "us.openai.gpt-5-6-terra", "in_tokens": "1000000"}
+        self.assertAlmostEqual(sl.price(row, prices), 2.2)
+
+    def test_a_dashed_key_prices_a_dotted_model(self):
+        prices = {"gpt-5-6-terra": {"input": 2.2, "output": 13.2}, "default": PRICES["default"]}
+        row = {"modelId": "us.openai.gpt-5.6-terra", "in_tokens": "1000000"}
+        self.assertAlmostEqual(sl.price(row, prices), 2.2)
+
+    def test_an_inference_profile_prefix_still_prices(self):
+        prices = {"gpt-5.6-terra": {"input": 2.2, "output": 13.2}, "default": PRICES["default"]}
+        row = {"modelId": "us.openai.gpt-5.6-terra", "out_tokens": "1000000"}
+        self.assertAlmostEqual(sl.price(row, prices), 13.2)
+
+    def test_a_generated_key_prices_the_model_it_came_from(self):
+        # scripts/prices.py writes the keys that this script looks up, so a key it
+        # generates has to find its own model. The two disagreed on the dot in a
+        # version until flatten(), and every OpenAI model took the default price.
+        for name, model_id in (
+            ("GPT-5.6 Terra", "us.openai.gpt-5.6-terra"),
+            ("GPT-6 Luna", "us.openai.gpt-6-luna"),
+            ("Claude Sonnet 5.5", "us-gov.anthropic.claude-sonnet-5-5"),
+        ):
+            with self.subTest(name):
+                key = pr.key_for("AmazonBedrockFoundationModels", {"model": name}, "")
+                prices = {key: {"input": 1.0, "output": 2.0}, "default": PRICES["default"]}
+                row = {"modelId": model_id, "in_tokens": "1000000"}
+                self.assertAlmostEqual(sl.price(row, prices), 1.0)
 
 
 class LimitFor(unittest.TestCase):
