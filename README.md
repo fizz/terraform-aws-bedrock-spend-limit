@@ -99,7 +99,7 @@ mantle_projects = {
 
 `limits` and overrides stay daily amounts. A period of `month` with a plain limit is the other choice: one monthly total, which a person can spend in a day.
 
-**Warnings lead with the pace.** A warning says how much of the limit is spent against how much of the period is gone, counted in business days as the pacing counts them, and where the rate so far ends the period: `user:colby is under pace: 51% spent, 75% of the week gone. At this rate: about $38.56 of $56.82 by the end of the week.` The spend in each notice is a table with the same columns. With `warn_on_pace = true`, a `warn_at` threshold sends a warning only when the rate so far ends the period over the limit, so half the limit spent with three quarters of the week gone sends nothing. Reaching the limit always notifies.
+**Warnings lead with the pace.** A warning says how much of the limit is spent against how much of the period is gone, counted in business days as the pacing counts them, and where the rate so far ends the period: `user:robin is under pace: 51% spent, 75% of the week gone. At this rate: about $38.56 of $56.82 by the end of the week.` The spend in each notice is a table with the same columns. With `warn_on_pace = true`, a `warn_at` threshold sends a warning only when the rate so far ends the period over the limit, so half the limit spent with three quarters of the week gone sends nothing. Reaching the limit always notifies.
 
 **One total across accounts.** A person who works in several accounts has a separate limit in each, and none of them sees the others. `shared_total` adds them up. Each instance writes its own spend per principal to one DynamoDB table every run, and the one instance with `notify = true` reads the table, sums each principal's spend across the accounts, and warns on the sum. The others write and send nothing, to SNS or SES:
 
@@ -118,8 +118,8 @@ The notice lists each principal's summed spend, with a line under it that splits
 
 ```
   principal    spent       of limit  on pace for
-  user:colby  $28.92  51% of $56.82       $38.56
-      by account: 007036861653 $20.00, 618826084182 $8.92
+  user:robin  $28.92  51% of $56.82       $38.56
+      by account: 111122223333 $20.00, 444455556666 $8.92
 ```
 
 Each run also writes a heartbeat row, `#heartbeat#<writer_name>`, whether or not anyone called a model. When another account's heartbeat is more than 15 minutes old (three missed runs at the default schedule), the notifier sends one notice that names it: its counter stopped, and its spend is as of the heartbeat. A failed run, a revoked key or an unreachable table does that; a person who stops calling models does not. When the notifier cannot read the table, it warns on its own account's spend and puts `shared total unavailable` at the top of the notice. A failure to write or read never fails the run; the automation's output reports it under `sharedTotal`.

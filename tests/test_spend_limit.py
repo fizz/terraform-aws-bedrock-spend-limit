@@ -348,17 +348,17 @@ class Pace(unittest.TestCase):
         self.assertEqual(sl.projected(10.0, 0.5), 20.0)
 
     def test_warning_leads_with_pace(self):
-        p = {"key": "user:colby", "kind": "human", "name": "colby"}
+        p = {"key": "user:robin", "kind": "human", "name": "robin"}
         self.assertEqual(
             sl.warning(p, 28.92, 56.82, 0.75, "week"),
-            "user:colby is under pace: 51% spent, 75% of the week gone. At this rate: about $38.56 of $56.82 by the end of the week.",
+            "user:robin is under pace: 51% spent, 75% of the week gone. At this rate: about $38.56 of $56.82 by the end of the week.",
         )
-        self.assertTrue(sl.warning(p, 50.0, 56.82, 0.5, "week").startswith("user:colby is over pace: 88% spent"))
+        self.assertTrue(sl.warning(p, 50.0, 56.82, 0.5, "week").startswith("user:robin is over pace: 88% spent"))
 
     def test_spend_is_a_table_with_the_pace(self):
         text = sl.notice(
-            [("user:colby", "x")], "", "week", {"user:colby": 28.92, "user:gary": 21.41},
-            limits={"user:colby": 56.82, "user:gary": 56.82}, elapsed=0.75,
+            [("user:robin", "x")], "", "week", {"user:robin": 28.92, "user:omar": 21.41},
+            limits={"user:robin": 56.82, "user:omar": 56.82}, elapsed=0.75,
         )
         self.assertEqual(
             text.split("\n")[1:],
@@ -366,8 +366,8 @@ class Pace(unittest.TestCase):
                 "",
                 "Spend this week, 75% of the week gone (USD):",
                 "  principal    spent       of limit  on pace for",
-                "  user:colby  $28.92  51% of $56.82       $38.56",
-                "  user:gary   $21.41  38% of $56.82       $28.55",
+                "  user:robin  $28.92  51% of $56.82       $38.56",
+                "  user:omar   $21.41  38% of $56.82       $28.55",
             ],
         )
 
@@ -426,26 +426,26 @@ class MantleRows(unittest.TestCase):
 class SharedTotal(unittest.TestCase):
     WEEK = (dt.datetime(2026, 12, 14, tzinfo=UTC), dt.datetime(2026, 12, 21, tzinfo=UTC))
     NOW = dt.datetime(2026, 12, 17, 17, 40, tzinfo=UTC)
-    GOV, OWN, COM = "575826221478", "007036861653", "618826084182"
+    GOV, OWN, COM = "123456789012", "111122223333", "444455556666"
 
     def items(self, writer, spend, now=None):
         return sl.shared_items(spend, writer, *self.WEEK, now or self.NOW)
 
     def test_one_row_per_principal_then_the_heartbeat(self):
-        items = self.items(self.OWN, {"user:colby": 28.92})
+        items = self.items(self.OWN, {"user:robin": 28.92})
         self.assertEqual(
             items,
             [
                 {
                     "period": {"S": "2026-12-14T00:00:00+00:00"},
-                    "entry": {"S": "user:colby#007036861653"},
+                    "entry": {"S": "user:robin#111122223333"},
                     "spend_usd": {"N": "28.920000"},
                     "updated_at": {"S": "2026-12-17T17:40:00Z"},
                     "ttl": {"N": str(int(dt.datetime(2027, 1, 25, tzinfo=UTC).timestamp()))},
                 },
                 {
                     "period": {"S": "2026-12-14T00:00:00+00:00"},
-                    "entry": {"S": "#heartbeat#007036861653"},
+                    "entry": {"S": "#heartbeat#111122223333"},
                     "updated_at": {"S": "2026-12-17T17:40:00Z"},
                     "ttl": {"N": str(int(dt.datetime(2027, 1, 25, tzinfo=UTC).timestamp()))},
                 },
@@ -453,26 +453,26 @@ class SharedTotal(unittest.TestCase):
         )
 
     def test_nobody_spent_still_writes_the_heartbeat(self):
-        self.assertEqual([i["entry"]["S"] for i in self.items(self.COM, {})], ["#heartbeat#618826084182"])
+        self.assertEqual([i["entry"]["S"] for i in self.items(self.COM, {})], ["#heartbeat#444455556666"])
 
     def test_rows_read_back_per_writer(self):
         per_writer, beats = sl.parse_shared(
-            self.items(self.GOV, {"user:colby": 1.5}) + self.items(self.COM, {"user:colby": 2.25, "user:gary": 0.5})
+            self.items(self.GOV, {"user:robin": 1.5}) + self.items(self.COM, {"user:robin": 2.25, "user:omar": 0.5})
         )
-        self.assertEqual(per_writer, {self.GOV: {"user:colby": 1.5}, self.COM: {"user:colby": 2.25, "user:gary": 0.5}})
+        self.assertEqual(per_writer, {self.GOV: {"user:robin": 1.5}, self.COM: {"user:robin": 2.25, "user:omar": 0.5}})
         self.assertEqual(beats, {self.GOV: self.NOW, self.COM: self.NOW})
 
     def test_spend_sums_across_accounts_with_a_breakdown(self):
         per_writer = {
-            self.GOV: {"user:colby": 1.5},
-            self.COM: {"user:colby": 2.25, "user:gary": 0.0},
-            self.OWN: {"user:colby": 999.0},  # this account's stale row: this run's spend wins
+            self.GOV: {"user:robin": 1.5},
+            self.COM: {"user:robin": 2.25, "user:omar": 0.0},
+            self.OWN: {"user:robin": 999.0},  # this account's stale row: this run's spend wins
         }
-        totals, breakdown = sl.combine_shared(per_writer, self.OWN, {"user:colby": 10.0, "user:dana": 3.0})
-        self.assertEqual(totals, {"user:colby": 13.75, "user:dana": 3.0})
+        totals, breakdown = sl.combine_shared(per_writer, self.OWN, {"user:robin": 10.0, "user:dana": 3.0})
+        self.assertEqual(totals, {"user:robin": 13.75, "user:dana": 3.0})
         self.assertEqual(
             breakdown,
-            {"user:colby": {self.GOV: 1.5, self.COM: 2.25, self.OWN: 10.0}, "user:dana": {self.OWN: 3.0}},
+            {"user:robin": {self.GOV: 1.5, self.COM: 2.25, self.OWN: 10.0}, "user:dana": {self.OWN: 3.0}},
         )
 
     def test_heartbeat_older_than_15_minutes_is_stale(self):
@@ -486,26 +486,26 @@ class SharedTotal(unittest.TestCase):
     def test_stale_line_names_the_writer_and_the_time(self):
         self.assertEqual(
             sl.stale_line(self.GOV, dt.datetime(2026, 12, 17, 9, 5, tzinfo=UTC)),
-            "shared total: the counter in 575826221478 stopped. Its spend is as of 2026-12-17 09:05 UTC, its last heartbeat.",
+            "shared total: the counter in 123456789012 stopped. Its spend is as of 2026-12-17 09:05 UTC, its last heartbeat.",
         )
 
     def test_unavailable_line_says_so(self):
         line = sl.unavailable_line(self.OWN, "AccessDeniedException")
         self.assertTrue(line.startswith("shared total unavailable (AccessDeniedException)"))
-        self.assertIn("only the spend in 007036861653", line)
+        self.assertIn("only the spend in 111122223333", line)
 
     def test_previous_week(self):
         self.assertEqual(sl.previous_period_start("week", self.WEEK[0]), dt.datetime(2026, 12, 7, tzinfo=UTC))
 
 
 class SharedNotice(unittest.TestCase):
-    breakdown = {"user:colby": {"007036861653": 20.0, "618826084182": 8.92}, "user:gary": {"575826221478": 21.41}}
-    spend = {"user:colby": 28.92, "user:gary": 21.41}
+    breakdown = {"user:robin": {"111122223333": 20.0, "444455556666": 8.92}, "user:omar": {"123456789012": 21.41}}
+    spend = {"user:robin": 28.92, "user:omar": 21.41}
 
     def test_a_breakdown_line_under_each_developer(self):
         text = sl.notice(
-            [("user:colby", "x")], "", "week", self.spend,
-            limits={"user:colby": 56.82, "user:gary": 56.82}, elapsed=0.75, breakdown=self.breakdown,
+            [("user:robin", "x")], "", "week", self.spend,
+            limits={"user:robin": 56.82, "user:omar": 56.82}, elapsed=0.75, breakdown=self.breakdown,
         )
         self.assertEqual(
             text.split("\n")[1:],
@@ -513,23 +513,23 @@ class SharedNotice(unittest.TestCase):
                 "",
                 "Spend this week, 75% of the week gone (USD):",
                 "  principal    spent       of limit  on pace for",
-                "  user:colby  $28.92  51% of $56.82       $38.56",
-                "      by account: 007036861653 $20.00, 618826084182 $8.92",
-                "  user:gary   $21.41  38% of $56.82       $28.55",
-                "      by account: 575826221478 $21.41",
+                "  user:robin  $28.92  51% of $56.82       $38.56",
+                "      by account: 111122223333 $20.00, 444455556666 $8.92",
+                "  user:omar   $21.41  38% of $56.82       $28.55",
+                "      by account: 123456789012 $21.41",
             ],
         )
 
     def test_breakdown_without_limits(self):
-        text = sl.notice([("user:colby", "x")], "", "week", self.spend, breakdown=self.breakdown)
+        text = sl.notice([("user:robin", "x")], "", "week", self.spend, breakdown=self.breakdown)
         self.assertEqual(
             text.split("\n")[3:5],
-            ["  user:colby: $28.92", "      by account: 007036861653 $20.00, 618826084182 $8.92"],
+            ["  user:robin: $28.92", "      by account: 111122223333 $20.00, 444455556666 $8.92"],
         )
 
     def test_header_goes_first(self):
-        header = [sl.unavailable_line("007036861653", "timeout")]
-        text = sl.notice([("user:colby", "x")], "", "week", self.spend, header=header)
+        header = [sl.unavailable_line("111122223333", "timeout")]
+        text = sl.notice([("user:robin", "x")], "", "week", self.spend, header=header)
         self.assertTrue(text.startswith("shared total unavailable (timeout)"))
         self.assertEqual(text.split("\n")[1], "x")
 
@@ -537,8 +537,8 @@ class SharedNotice(unittest.TestCase):
         self.assertIsNone(sl.notice([], "", "week", self.spend, header=["shared total unavailable (timeout)"]))
 
     def test_excluded_developer_takes_its_breakdown_with_it(self):
-        text = sl.notice([("user:colby", "x")], "", "week", self.spend, {"user:gary"}, breakdown=self.breakdown)
-        self.assertNotIn("575826221478", text)
+        text = sl.notice([("user:robin", "x")], "", "week", self.spend, {"user:omar"}, breakdown=self.breakdown)
+        self.assertNotIn("123456789012", text)
 
 
 class Deliveries(unittest.TestCase):
@@ -586,7 +586,7 @@ class FakeClient:
         return {"queryId": "q"}
 
     def _get_query_results(self, queryId):
-        arn = "arn:aws:sts::111122223333:assumed-role/AWSReservedSSO_Dev_x/colby"
+        arn = "arn:aws:sts::111122223333:assumed-role/AWSReservedSSO_Dev_x/robin"
         return {"status": "Complete", "results": [[
             {"field": "principal", "value": arn}, {"field": "modelId", "value": "x"},
             {"field": "in_tokens", "value": "5000000"},
@@ -633,19 +633,19 @@ class SharedHandler(unittest.TestCase):
 
     def test_writer_writes_its_rows_and_sends_nothing(self):
         out, calls = self.run_handler({"table_arn": self.TABLE, "writer_name": "w1", "notify": False})
-        self.assertEqual(out["spend"], {"user:colby": 60.0})
+        self.assertEqual(out["spend"], {"user:robin": 60.0})
         self.assertTrue(out["notes"], "the spend crossed a threshold, so there was something to say")
         puts = [c[2]["Item"]["entry"]["S"] for c in calls if c[1] == "put_item"]
-        self.assertEqual(puts, ["user:colby#w1", "#heartbeat#w1"])
+        self.assertEqual(puts, ["user:robin#w1", "#heartbeat#w1"])
         self.assertFalse([c for c in calls if c[0] in ("sns", "sesv2")])
         self.assertFalse([c for c in calls if c[1] == "query"])
 
     def test_notifier_warns_on_the_combined_total(self):
         now = dt.datetime.now(UTC)
         start, end = sl.period_bounds("week", now)
-        table = sl.shared_items({"user:colby": 15.0, "user:gary": 2.0}, "w2", start, end, now)
+        table = sl.shared_items({"user:robin": 15.0, "user:omar": 2.0}, "w2", start, end, now)
         out, calls = self.run_handler({"table_arn": self.TABLE, "writer_name": "w1", "notify": True}, table)
-        self.assertEqual(out["spend"], {"user:colby": 75.0, "user:gary": 2.0})
+        self.assertEqual(out["spend"], {"user:robin": 75.0, "user:omar": 2.0})
         sent = [c[2]["Message"] for c in calls if c[0] == "sns"]
         self.assertEqual(len(sent), 1)
         self.assertIn("by account: w1 $60.00, w2 $15.00", sent[0])
@@ -654,14 +654,14 @@ class SharedHandler(unittest.TestCase):
     def test_notifier_names_a_stopped_counter(self):
         now = dt.datetime.now(UTC)
         start, end = sl.period_bounds("week", now)
-        table = sl.shared_items({"user:colby": 1.0}, "w2", start, end, now - dt.timedelta(minutes=20))
+        table = sl.shared_items({"user:robin": 1.0}, "w2", start, end, now - dt.timedelta(minutes=20))
         out, calls = self.run_handler({"table_arn": self.TABLE, "writer_name": "w1", "notify": True}, table)
         self.assertEqual(out["sharedTotal"]["stale"], ["w2"])
         self.assertIn("the counter in w2 stopped", [c for c in calls if c[0] == "sns"][0][2]["Message"])
 
     def test_unreachable_table_falls_back_to_own_spend(self):
         out, calls = self.run_handler({"table_arn": self.TABLE, "writer_name": "w1", "notify": True}, None)
-        self.assertEqual(out["spend"], {"user:colby": 60.0})
+        self.assertEqual(out["spend"], {"user:robin": 60.0})
         message = [c for c in calls if c[0] == "sns"][0][2]["Message"]
         self.assertTrue(message.startswith("shared total unavailable (AccessDeniedException)"))
 
